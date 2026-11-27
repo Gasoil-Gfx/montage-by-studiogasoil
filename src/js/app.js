@@ -295,6 +295,17 @@ function showUpdateBadge(info) {
   btn.innerHTML = '';
   btn.append(el('span', { class: 'update-dot' }), `Update v${info.latest}`);
   btn.hidden = false;
+
+  try {
+    if (localStorage.getItem('montage.notifiedVersion') !== info.latest) {
+      localStorage.setItem('montage.notifiedVersion', info.latest);
+      if (!document.querySelector('.modal-backdrop') && !player.playing) {
+        openUpdateModal();
+      } else {
+        toast(`Montage v${info.latest} is available — click Update in the top bar.`, 'info', 6000);
+      }
+    }
+  } catch { /* ignore storage restrictions */ }
 }
 function openUpdateModal() {
   if (!availableUpdate) return;
