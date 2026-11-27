@@ -28,7 +28,7 @@ body {
   font: 12.5px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   display: grid;
-  grid-template-rows: 44px minmax(0, 1fr) 5px var(--tl-h) 22px;
+  grid-template-rows: 44px auto minmax(0, 1fr) 5px var(--tl-h) 22px;
   grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
   user-select: none;
@@ -95,18 +95,30 @@ button.link-btn:hover:not(:disabled) { background: transparent; color: var(--acc
 
 .update-pill {
   padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(182, 245, 60, 0.12);
-  border: 1px solid rgba(182, 245, 60, 0.35);
-  color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 500;
+  border-radius: var(--radius);
+  background: rgba(92, 255, 234, 0.12);
+  border: 1px solid rgba(92, 255, 234, 0.4);
+  color: var(--mint);
+  font-size: 12px;
+  font-weight: 600;
 }
+.update-pill svg { width: 14px; height: 14px; stroke-width: 2.2; }
 .update-pill:hover:not(:disabled) {
-  background: rgba(182, 245, 60, 0.2);
-  border-color: rgba(182, 245, 60, 0.6);
+  background: rgba(92, 255, 234, 0.22);
+  border-color: rgba(92, 255, 234, 0.7);
 }
-.update-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+.update-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 6px 12px;
+  background: #141a18;
+  border-bottom: 1px solid rgba(182, 245, 60, 0.28);
+  font-size: 12px;
+}
+.update-banner[hidden] { display: none; }
+.update-banner-info { display: flex; align-items: center; gap: 8px; color: var(--text); min-width: 0; }
+.update-banner-info svg { width: 16px; height: 16px; color: var(--accent); stroke-width: 2; }
+.update-banner-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.update-banner-actions .primary svg { width: 13px; height: 13px; }
 
 .muted { color: var(--muted); }
 .small { font-size: 11.5px; }

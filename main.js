@@ -6,6 +6,19 @@ const ff = require('./electron/ffmpeg');
 
 const REPO_SLUG = 'Gasoil-Gfx/montage-by-studiogasoil';
 
+app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+app.commandLine.appendSwitch('disable-http-cache');
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
+}
+
 const MEDIA_EXT = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'ts', 'mts', '3gp',
   'mp3', 'wav', 'aac', 'm4a', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'aif'];
 
@@ -103,6 +116,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (!app.hasSingleInstanceLock()) return;
   createWindow();
   setTimeout(checkForUpdates, 2500);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

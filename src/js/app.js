@@ -291,18 +291,23 @@ let availableUpdate = null;
 function showUpdateBadge(info) {
   if (!info || !info.latest) return;
   availableUpdate = info;
-  const btn = $('btn-update');
-  btn.innerHTML = '';
-  btn.append(el('span', { class: 'update-dot' }), `Update v${info.latest}`);
-  btn.hidden = false;
+  $('btn-update-label').textContent = `Update v${info.latest}`;
+  $('btn-update').hidden = false;
 
   try {
+    if (localStorage.getItem('montage.dismissedBanner') !== info.latest) {
+      $('update-banner-text').innerHTML = '';
+      $('update-banner-text').append(
+        el('strong', {}, `Montage v${info.latest} is available`),
+        ` — you are using v${info.current}.`);
+      $('update-banner').hidden = false;
+    }
     if (localStorage.getItem('montage.notifiedVersion') !== info.latest) {
       localStorage.setItem('montage.notifiedVersion', info.latest);
       if (!document.querySelector('.modal-backdrop') && !player.playing) {
         openUpdateModal();
       } else {
-        toast(`Montage v${info.latest} is available — click Update in the top bar.`, 'info', 6000);
+        toast(`Montage v${info.latest} is available to download.`, 'info', 6000);
       }
     }
   } catch { /* ignore storage restrictions */ }
@@ -329,8 +334,9 @@ function openUpdateModal() {
   }
   const dlBtn = el('button', {
     class: 'primary',
+    html: `<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg>Download v${availableUpdate.latest}`,
     onclick: () => { window.api.openExternal(availableUpdate.url); close(); },
-  }, 'Download update');
+  });
   const relBtn = el('button', {
     class: 'ghost',
     onclick: () => { window.api.openExternal(availableUpdate.releaseUrl); },
@@ -343,6 +349,12 @@ function openUpdateModal() {
   root.append(el('div', { class: 'modal-backdrop', onclick: e => { if (e.target === e.currentTarget) close(); } }, modal));
 }
 $('btn-update').onclick = openUpdateModal;
+$('update-banner-notes').onclick = openUpdateModal;
+$('update-banner-dl').onclick = () => { if (availableUpdate) window.api.openExternal(availableUpdate.url); };
+$('update-banner-close').onclick = () => {
+  $('update-banner').hidden = true;
+  if (availableUpdate) { try { localStorage.setItem('montage.dismissedBanner', availableUpdate.latest); } catch {} }
+};
 window.api.onUpdate(showUpdateBadge);
 window.api.getUpdate().then(showUpdateBadge).catch(() => {});
 

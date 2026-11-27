@@ -31,11 +31,28 @@
     <div class="spacer"></div>
     <span id="project-name" class="project-name">Untitled</span>
     <div class="spacer"></div>
-    <button id="btn-update" class="update-pill" hidden title="A new version of Montage is available"></button>
+    <button id="btn-update" class="update-pill" hidden title="A new version of Montage is available">
+      <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      <span id="btn-update-label">Update available</span>
+    </button>
     <button id="btn-export" class="primary" title="Export (Ctrl+E)">
       <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg>Export
     </button>
   </header>
+
+  <div id="update-banner" class="update-banner" hidden>
+    <div class="update-banner-info">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16V8M8.5 11.5L12 8l3.5 3.5"/></svg>
+      <span id="update-banner-text"></span>
+    </div>
+    <div class="update-banner-actions">
+      <button id="update-banner-notes" class="small ghost">What's new</button>
+      <button id="update-banner-dl" class="small primary">
+        <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg>Download update
+      </button>
+      <button id="update-banner-close" class="icon ghost" title="Dismiss"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+  </div>
 
   <main class="workspace">
     <aside class="panel bin">
