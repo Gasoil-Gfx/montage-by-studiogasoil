@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self' file:; script-src 'self' file:; style-src 'self' 'unsafe-inline' file:; img-src 'self' file: data: blob:; media-src 'self' file: blob:">
+  <title>Montage</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo-svg" viewBox="0 0 20 20" aria-hidden="true">
+        <rect x="2" y="3" width="7" height="14" rx="2" fill="#5b8cff"/>
+        <rect x="11" y="3" width="7" height="8" rx="2" fill="#2aa876"/>
+        <rect x="11" y="13" width="7" height="4" rx="1.5" fill="#464b59"/>
+      </svg>
+      <span>Montage</span>
+    </div>
+    <div class="vsep"></div>
+    <div class="group">
+      <button id="btn-new" class="ghost" title="New project (Ctrl+N)">New</button>
+      <button id="btn-open" class="ghost" title="Open project (Ctrl+O)">Open</button>
+      <button id="btn-save" class="ghost" title="Save project (Ctrl+S, Ctrl+Shift+S to save as)">Save</button>
+    </div>
+    <div class="vsep"></div>
+    <div class="group">
+      <button id="btn-undo" class="icon ghost" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg></button>
+      <button id="btn-redo" class="icon ghost" title="Redo (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg></button>
+    </div>
+    <div class="spacer"></div>
+    <span id="project-name" class="project-name">Untitled</span>
+    <div class="spacer"></div>
+    <button id="btn-export" class="primary" title="Export (Ctrl+E)">
+      <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg>Export
+    </button>
+  </header>
+
+  <main class="workspace">
+    <aside class="panel bin">
+      <div class="panel-head"><span>Media</span><button id="btn-import" class="small" title="Import (Ctrl+I)">+ Import</button></div>
+      <div id="bin-list" class="bin-list"></div>
+    </aside>
+
+    <section class="panel viewer">
+      <div class="stage" id="stage">
+        <div class="frame" id="frame">
+          <canvas id="preview"></canvas>
+          <canvas id="overlay"></canvas>
+        </div>
+        <div class="crop-badge"><span class="crop-dot"></span>Crop mode — drag handles · Esc to finish</div>
+      </div>
+      <div class="transport">
+        <span id="tc" class="tc">00:00:00:00</span>
+        <div class="transport-buttons">
+          <button id="btn-start" class="icon ghost" title="Go to start (Home)"><svg viewBox="0 0 24 24"><path d="M6 5v14"/><path d="M18 5l-9 7 9 7z" class="fill"/></svg></button>
+          <button id="btn-prev" class="icon ghost" title="Previous frame (←)"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <button id="btn-play" class="icon play" title="Play (Space)"></button>
+          <button id="btn-next" class="icon ghost" title="Next frame (→)"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+          <button id="btn-end" class="icon ghost" title="Go to end (End)"><svg viewBox="0 0 24 24"><path d="M18 5v14"/><path d="M6 5l9 7-9 7z" class="fill"/></svg></button>
+        </div>
+        <span id="tc-dur" class="tc muted">00:00:00:00</span>
+      </div>
+    </section>
+
+    <aside class="panel inspector">
+      <div class="panel-head"><span>Inspector</span></div>
+      <div id="inspector" class="inspector-body"></div>
+    </aside>
+  </main>
+
+  <div class="splitter" id="splitter" title="Drag to resize"></div>
+
+  <section class="timeline" id="timeline">
+    <div class="tl-toolbar">
+      <div class="seg">
+        <button data-tool="select" title="Select / move / trim (V)"><svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-3 6z"/></svg>Select</button>
+        <button data-tool="razor" title="Razor: click a clip to cut it (C)"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"/></svg>Razor</button>
+      </div>
+      <div class="vsep"></div>
+      <button id="btn-split" class="ghost" title="Split at playhead (S)"><svg viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M4 8h5v8H4zM15 8h5v8h-5z"/></svg>Split</button>
+      <button id="btn-delete" class="ghost" title="Delete selected (Del)"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete</button>
+      <div class="vsep"></div>
+      <label class="toggle" title="Snap clips & playhead to edges (N)">
+        <input type="checkbox" id="snap" checked><span class="switch"></span>Snap
+      </label>
+      <div class="spacer"></div>
+      <span id="track-count" class="muted small mono"></span>
+      <button id="btn-add-video" class="small ghost">+ Video</button>
+      <button id="btn-add-audio" class="small ghost">+ Audio</button>
+      <div class="vsep"></div>
+      <div class="zoom">
+        <button id="zoom-out" class="icon ghost" title="Zoom out (-)"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+        <input type="range" id="zoom" min="0" max="100" value="50" title="Zoom (Ctrl + mouse wheel)">
+        <button id="zoom-in" class="icon ghost" title="Zoom in (+)"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button id="zoom-fit" class="small ghost" title="Fit whole timeline (\)">Fit</button>
+      </div>
+    </div>
+    <div class="tl-body">
+      <div class="tl-headers" id="tl-headers"></div>
+      <div class="tl-canvas-wrap" id="tl-wrap"><canvas id="tl-canvas"></canvas></div>
+    </div>
+    <div class="tl-scroll-row">
+      <div class="tl-scroll-spacer"></div>
+      <div class="tl-hscroll" id="tl-hscroll"><div id="tl-hscroll-inner"></div></div>
+    </div>
+  </section>
+
+  <footer class="statusbar"><span id="status-text"></span></footer>
+  <div id="toast" class="toast"></div>
+  <div id="modal-root"></div>
+  <div id="media-pool" class="media-pool"></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
