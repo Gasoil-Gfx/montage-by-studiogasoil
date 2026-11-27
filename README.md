@@ -48,6 +48,7 @@ Montage is built for everyday edits where opening a heavy video suite is overkil
 - **Custom format export** — convert to `MP4`, `MOV`, `MKV` (H.264), `WebM` (VP9), or audio-only `MP3` / `WAV`
 - **Automatic preview proxies** — formats Chromium cannot decode natively (such as older AVI or ProRes files) automatically generate a low-res preview proxy while always exporting from the original source file
 - **Offline & private** — works 100% locally with full undo/redo history and `.montage` project files
+- **Update notifications** — checks GitHub Releases automatically on launch and lets you know when a newer version is available
 
 ## Quick Guide
 

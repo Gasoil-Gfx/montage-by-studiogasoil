@@ -7,7 +7,7 @@ import { Timeline } from './timeline.js';
 import { Inspector } from './inspector.js';
 import { importPaths, importDialog, renderBin, loadExtras, cleanErr } from './media.js';
 import { openExportDialog } from './exporter.js';
-import { fmtTC, toast, clamp } from './util.js';
+import { el, fmtTC, toast, clamp } from './util.js';
 
 const $ = id => document.getElementById(id);
 
@@ -285,6 +285,55 @@ const ICON_PAUSE = '<svg viewBox="0 0 24 24" class="fill"><rect x="6" y="4.5" wi
 
 // Handy for debugging from DevTools (F12).
 window.montage = { state, emit, commit, importPaths, player, timeline, seek };
+
+// ---------- automatic update notification ----------
+let availableUpdate = null;
+function showUpdateBadge(info) {
+  if (!info || !info.latest) return;
+  availableUpdate = info;
+  const btn = $('btn-update');
+  btn.innerHTML = '';
+  btn.append(el('span', { class: 'update-dot' }), `Update v${info.latest}`);
+  btn.hidden = false;
+}
+function openUpdateModal() {
+  if (!availableUpdate) return;
+  const root = $('modal-root');
+  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey, true); };
+  const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  document.addEventListener('keydown', onKey, true);
+
+  const closeIcon = el('button', {
+    class: 'icon ghost modal-close', title: 'Close (Esc)',
+    html: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>', onclick: close,
+  });
+  const specs = el('div', { class: 'export-specs' },
+    el('div', { class: 'export-row' }, el('span', { class: 'k' }, 'Installed'), el('span', { class: 'v mono' }, `v${availableUpdate.current}`)),
+    el('div', { class: 'export-row' }, el('span', { class: 'k' }, 'Latest'), el('span', { class: 'v mono' }, el('span', { class: 'export-dot copy' }), `v${availableUpdate.latest}`)));
+  const body = el('div', { class: 'modal-body' },
+    specs,
+    el('p', { class: 'muted small', style: 'margin:10px 0 0' }, 'Download and run the latest installer to update Montage in place without losing your projects.'));
+  if (availableUpdate.notes) {
+    body.append(el('pre', { class: 'release-notes' }, availableUpdate.notes.slice(0, 800)));
+  }
+  const dlBtn = el('button', {
+    class: 'primary',
+    onclick: () => { window.api.openExternal(availableUpdate.url); close(); },
+  }, 'Download update');
+  const relBtn = el('button', {
+    class: 'ghost',
+    onclick: () => { window.api.openExternal(availableUpdate.releaseUrl); },
+  }, 'Release notes');
+  const laterBtn = el('button', { class: 'ghost', onclick: close }, 'Later');
+  const modal = el('div', { class: 'modal' },
+    el('div', { class: 'modal-head' }, el('span', {}, `Montage v${availableUpdate.latest} available`), closeIcon),
+    body,
+    el('div', { class: 'modal-foot' }, relBtn, el('span', { class: 'spacer' }), laterBtn, dlBtn));
+  root.append(el('div', { class: 'modal-backdrop', onclick: e => { if (e.target === e.currentTarget) close(); } }, modal));
+}
+$('btn-update').onclick = openUpdateModal;
+window.api.onUpdate(showUpdateBadge);
+window.api.getUpdate().then(showUpdateBadge).catch(() => {});
 
 window.api.setDirty(false);
 emit('all');

@@ -1,6 +1,6 @@
 {
   "name": "montage",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Fast, lightweight desktop app to quickly edit, crop, cut, and trim videos and audio",
   "author": "Montage",
   "main": "main.js",

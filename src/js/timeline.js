@@ -9,9 +9,9 @@ const GAP = 8;
 const SNAP_PX = 9;
 const EDGE_PX = 7;
 const COLORS = {
-  bg: '#121317', rowA: '#181a20', rowB: '#16181d', ruler: '#191b20', tick: '#454a57', text: '#8a909e',
-  video: '#3b67cc', videoDark: '#2a4a96', audio: '#23966b', audioDark: '#1a6b4e', wave: 'rgba(205,255,232,0.82)',
-  sel: '#ffffff', playhead: '#f25563', snap: '#eab938',
+  bg: '#0d0e11', rowA: '#131418', rowB: '#111216', ruler: '#15161b', tick: '#3e424d', text: '#8e94a2',
+  video: '#1f8a4c', videoDark: '#166135', audio: '#127362', audioDark: '#0d4f43', wave: 'rgba(92,255,234,0.8)',
+  sel: '#b6f53c', playhead: '#ff4d5a', snap: '#ffd400',
 };
 
 export class Timeline {

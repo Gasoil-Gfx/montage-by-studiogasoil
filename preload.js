@@ -18,6 +18,13 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('export:progress', h);
   },
   showItem: p => ipcRenderer.invoke('shell:showItem', p),
+  openExternal: url => ipcRenderer.invoke('shell:openExternal', url),
+  getUpdate: () => ipcRenderer.invoke('app:getUpdate'),
+  onUpdate: cb => {
+    const h = (_e, v) => cb(v);
+    ipcRenderer.on('app:update', h);
+    return () => ipcRenderer.removeListener('app:update', h);
+  },
   setDirty: v => ipcRenderer.send('app:dirty', v),
   setTitle: t => ipcRenderer.send('app:title', t),
   pathForFile: f => webUtils.getPathForFile(f),

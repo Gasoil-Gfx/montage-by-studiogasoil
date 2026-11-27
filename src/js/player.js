@@ -257,11 +257,11 @@ export class Player {
       o.rect(0, 0, W, H);
       o.rect(rx, ry, rw, rh);
       o.fill('evenodd');
-      o.strokeStyle = '#ffcc33';
+      o.strokeStyle = '#ffd400';
       o.lineWidth = 2 * dpr;
       o.strokeRect(rx, ry, rw, rh);
       // thirds
-      o.strokeStyle = 'rgba(255,204,51,0.35)';
+      o.strokeStyle = 'rgba(255,212,0,0.35)';
       o.lineWidth = 1 * dpr;
       o.beginPath();
       for (let i = 1; i < 3; i++) {
@@ -269,10 +269,10 @@ export class Player {
         o.moveTo(rx, ry + rh * i / 3); o.lineTo(rx + rw, ry + rh * i / 3);
       }
       o.stroke();
-      o.fillStyle = '#ffcc33';
+      o.fillStyle = '#ffd400';
       for (const [hx, hy] of this.cropHandles(rx, ry, rw, rh)) o.fillRect(hx - 5 * dpr, hy - 5 * dpr, 10 * dpr, 10 * dpr);
       o.font = `${12 * dpr}px system-ui, sans-serif`;
-      o.fillStyle = '#ffcc33';
+      o.fillStyle = '#ffd400';
       o.fillText(`Crop ${Math.round(rw / b.w * b.sw)} × ${Math.round(rh / b.h * b.sh)}`, rx + 6 * dpr, ry - 8 * dpr > 12 * dpr ? ry - 8 * dpr : ry + 18 * dpr);
       return;
     }
@@ -282,12 +282,12 @@ export class Player {
     const g = this.clipBox(c);
     if (!g) return;
     o.setLineDash([6 * dpr, 4 * dpr]);
-    o.strokeStyle = '#5b8cff';
+    o.strokeStyle = '#b6f53c';
     o.lineWidth = 1.5 * dpr;
     o.strokeRect(g.x, g.y, g.w, g.h);
     o.setLineDash([]);
     if (this.drag && this.drag.mode === 'move' && this.drag.snapped) {
-      o.strokeStyle = 'rgba(255,204,51,0.8)';
+      o.strokeStyle = 'rgba(255,212,0,0.85)';
       o.beginPath();
       if (this.drag.snapped.x) { o.moveTo(W / 2, 0); o.lineTo(W / 2, H); }
       if (this.drag.snapped.y) { o.moveTo(0, H / 2); o.lineTo(W, H / 2); }

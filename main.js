@@ -1,13 +1,65 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
 const fs = require('fs');
+const https = require('https');
 const path = require('path');
 const ff = require('./electron/ffmpeg');
+
+const REPO_SLUG = 'Gasoil-Gfx/montage-by-studiogasoil';
 
 const MEDIA_EXT = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'ts', 'mts', '3gp',
   'mp3', 'wav', 'aac', 'm4a', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'aif'];
 
 let win;
 let dirty = false;
+let pendingUpdate = null;
+
+function isNewerVersion(latest, current) {
+  const a = String(latest || '').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const b = String(current || '').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0, y = b[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+
+function assetForPlatform(assets = []) {
+  let name = '';
+  if (process.platform === 'win32') name = 'Montage-Windows-Setup.exe';
+  else if (process.platform === 'darwin') name = process.arch === 'arm64' ? 'Montage-macOS-arm64.dmg' : 'Montage-macOS-x64.dmg';
+  else if (process.platform === 'linux') name = 'Montage-Linux-x64.AppImage';
+  const hit = assets.find(a => a && a.name === name);
+  return hit ? hit.browser_download_url : null;
+}
+
+function checkForUpdates() {
+  const req = https.get(`https://api.github.com/repos/${REPO_SLUG}/releases/latest`, {
+    headers: { 'User-Agent': `Montage/${app.getVersion()}`, Accept: 'application/vnd.github+json' },
+    timeout: 8000,
+  }, res => {
+    if (res.statusCode !== 200) { res.resume(); return; }
+    let body = '';
+    res.setEncoding('utf8');
+    res.on('data', chunk => { body += chunk; if (body.length > 262144) res.destroy(); });
+    res.on('end', () => {
+      try {
+        const rel = JSON.parse(body);
+        const latest = String(rel.tag_name || '').replace(/^v/i, '');
+        if (!latest || !isNewerVersion(latest, app.getVersion())) return;
+        pendingUpdate = {
+          current: app.getVersion(),
+          latest,
+          url: assetForPlatform(rel.assets) || rel.html_url || `https://github.com/${REPO_SLUG}/releases/latest`,
+          releaseUrl: rel.html_url || `https://github.com/${REPO_SLUG}/releases/latest`,
+          notes: String(rel.body || '').trim(),
+        };
+        if (win && !win.isDestroyed()) win.webContents.send('app:update', pendingUpdate);
+      } catch { /* ignore parse errors */ }
+    });
+  });
+  req.on('error', () => {});
+  req.on('timeout', () => req.destroy());
+}
 
 function createWindow() {
   win = new BrowserWindow({
@@ -15,7 +67,7 @@ function createWindow() {
     height: 900,
     minWidth: 1040,
     minHeight: 660,
-    backgroundColor: '#0f1014',
+    backgroundColor: '#0a0a0c',
     title: 'Montage',
     icon: path.join(__dirname, 'build', 'icon.png'),
     show: false,
@@ -52,6 +104,7 @@ function createWindow() {
 
 app.whenReady().then(() => {
   createWindow();
+  setTimeout(checkForUpdates, 2500);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
@@ -114,3 +167,9 @@ ipcMain.handle('export:start', (e, plan, outPath) =>
   ff.runExport(plan, outPath, p => { if (!e.sender.isDestroyed()) e.sender.send('export:progress', p); }));
 ipcMain.handle('export:cancel', () => ff.cancelExport());
 ipcMain.handle('shell:showItem', (_e, p) => shell.showItemInFolder(p));
+ipcMain.handle('app:getUpdate', () => pendingUpdate);
+ipcMain.handle('shell:openExternal', (_e, url) => {
+  if (typeof url === 'string' && url.startsWith(`https://github.com/${REPO_SLUG}`)) {
+    return shell.openExternal(url);
+  }
+});
