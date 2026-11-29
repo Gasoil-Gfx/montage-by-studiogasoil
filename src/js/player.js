@@ -1,6 +1,8 @@
 import {
   state, emit, commit, clipAt, nextClipAfter, mediaById, clipGeometry, totalDuration, q, selectedClips, clampScale,
+  isGraphic, clipAlpha,
 } from './store.js';
+import { drawGraphic, measureGraphicBox } from './graphics.js';
 import { clamp, setStatus, toast } from './util.js';
 
 const MAX_PREVIEW_W = 1280;
@@ -14,6 +16,7 @@ export class Player {
     this.octx = overlay.getContext('2d');
     this.pool = pool;
     this.els = new Map();
+    this.imgEls = new Map();
     this.playing = false;
     this.drawQueued = false;
     this.drag = null;
@@ -23,6 +26,7 @@ export class Player {
     overlay.addEventListener('pointermove', e => this.onMove(e));
     overlay.addEventListener('pointerup', e => this.onUp(e));
     overlay.addEventListener('pointercancel', e => this.onUp(e));
+    overlay.addEventListener('dblclick', e => this.onDbl(e));
     this.layout();
   }
 
@@ -48,9 +52,22 @@ export class Player {
   // ---------- media elements ----------
   key(c) { return `${c.type}${c.track}:${c.mediaId}`; }
 
-  elFor(c) {
-    const m = mediaById(c.mediaId);
+  imgFor(m) {
     if (!m || m.missing) return null;
+    let img = this.imgEls.get(m.id);
+    if (!img) {
+      img = new Image();
+      img.onload = () => this.requestDraw();
+      img.src = m.url;
+      this.imgEls.set(m.id, img);
+    }
+    return img;
+  }
+
+  elFor(c) {
+    if (isGraphic(c)) return null;
+    const m = mediaById(c.mediaId);
+    if (!m || m.missing || m.isImage) return null;
     const src = m.previewUrl || m.url;
     const k = this.key(c);
     let e = this.els.get(k);
@@ -72,14 +89,14 @@ export class Player {
   }
 
   async onMediaError(m) {
-    if (m.previewUrl || m.proxying) return;
+    if (m.previewUrl || m.proxying || m.isImage) return;
     m.proxying = true;
     setStatus(`Preparing preview for “${m.name}”…`);
     try {
       m.previewUrl = await window.api.proxy(m.path, m.hasVideo);
       for (const e of this.els.values()) if (e.dataset.src === m.url) { e.dataset.src = m.previewUrl; e.src = m.previewUrl; }
       this.refresh();
-    } catch (err) {
+    } catch {
       toast(`Can't preview “${m.name}”. It may still export fine.`, 'error');
     } finally {
       m.proxying = false;
@@ -93,6 +110,9 @@ export class Player {
       const mediaId = k.split(':')[1];
       if (!mediaById(mediaId)) { e.pause(); e.removeAttribute('src'); e.load(); e.remove(); this.els.delete(k); }
     }
+    for (const id of [...this.imgEls.keys()]) {
+      if (!mediaById(id)) this.imgEls.delete(id);
+    }
   }
 
   // ---------- sync & playback ----------
@@ -102,35 +122,36 @@ export class Player {
       state.tracks[type].forEach((tr, idx) => {
         if (type === 'video' && tr.hidden) return;
         const c = clipAt(type, idx, t);
-        if (c) {
+        if (c && !isGraphic(c)) {
           const e = this.elFor(c);
-          if (!e) return;
-          active.add(e);
-          const target = c.in + (t - c.start);
-          if (type === 'audio') {
-            const local = t - c.start, dur = c.out - c.in;
-            let g = c.volume;
-            if (c.fadeIn > 0 && local < c.fadeIn) g *= local / c.fadeIn;
-            if (c.fadeOut > 0 && local > dur - c.fadeOut) g *= Math.max(0, (dur - local) / c.fadeOut);
-            e.volume = tr.muted ? 0 : clamp(g, 0, 1);
-          }
-          if (this.playing) {
-            if (e.paused) {
-              if (Math.abs(e.currentTime - target) > 0.04) e.currentTime = target;
-              e.play().catch(() => {});
-            } else {
-              const drift = e.currentTime - target;
-              if (Math.abs(drift) > 0.3) { e.currentTime = target; e.playbackRate = 1; }
-              else e.playbackRate = clamp(1 - drift * 2, 0.9, 1.1);
+          if (e) {
+            active.add(e);
+            const target = c.in + (t - c.start);
+            if (type === 'audio') {
+              const local = t - c.start, dur = c.out - c.in;
+              let g = c.volume;
+              if (c.fadeIn > 0 && local < c.fadeIn) g *= local / c.fadeIn;
+              if (c.fadeOut > 0 && local > dur - c.fadeOut) g *= Math.max(0, (dur - local) / c.fadeOut);
+              e.volume = tr.muted ? 0 : clamp(g, 0, 1);
             }
-          } else {
-            if (!e.paused) e.pause();
-            if (Math.abs(e.currentTime - target) > 0.25 / state.project.fps) e.currentTime = target;
+            if (this.playing) {
+              if (e.paused) {
+                if (Math.abs(e.currentTime - target) > 0.04) e.currentTime = target;
+                e.play().catch(() => {});
+              } else {
+                const drift = e.currentTime - target;
+                if (Math.abs(drift) > 0.3) { e.currentTime = target; e.playbackRate = 1; }
+                else e.playbackRate = clamp(1 - drift * 2, 0.9, 1.1);
+              }
+            } else {
+              if (!e.paused) e.pause();
+              if (Math.abs(e.currentTime - target) > 0.25 / state.project.fps) e.currentTime = target;
+            }
           }
         }
         // Pre-roll the next clip so cuts are smooth.
         const n = nextClipAfter(type, idx, t);
-        if (n && n.start - t < 1.0) {
+        if (n && !isGraphic(n) && n.start - t < 1.0) {
           const ne = this.elFor(n);
           if (ne && !active.has(ne) && ne.paused && Math.abs(ne.currentTime - n.in) > 0.05) ne.currentTime = n.in;
         }
@@ -176,7 +197,6 @@ export class Player {
   /** Re-sync after an edit or seek while paused. */
   refresh() {
     if (this.playing) {
-      // Edits during playback: restart clock at current position.
       this.t0 = state.playhead; this.wall0 = performance.now();
       return;
     }
@@ -194,7 +214,7 @@ export class Player {
   cropClip() {
     if (!state.cropMode) return null;
     const [c] = selectedClips('video');
-    return c || null;
+    return c && !isGraphic(c) ? c : null;
   }
 
   draw() {
@@ -210,10 +230,29 @@ export class Player {
         if (tr.hidden) return;
         const c = clipAt('video', idx, state.playhead);
         if (!c) return;
-        const e = this.els.get(this.key(c));
-        if (!e || e.readyState < 2 || !e.videoWidth) return;
-        const g = clipGeometry(c, e.videoWidth, e.videoHeight);
-        ctx.drawImage(e, g.sx, g.sy, g.sw, g.sh, g.dx * k, g.dy * k, g.dw * k, g.dh * k);
+        const alpha = clipAlpha(c, state.playhead);
+        if (alpha <= 0.001) return;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        if (isGraphic(c)) {
+          drawGraphic(ctx, c, state.project.width, state.project.height, k);
+        } else {
+          const m = mediaById(c.mediaId);
+          if (m && m.isImage) {
+            const img = this.imgFor(m);
+            if (img && img.complete && img.naturalWidth) {
+              const g = clipGeometry(c, img.naturalWidth, img.naturalHeight);
+              ctx.drawImage(img, g.sx, g.sy, g.sw, g.sh, g.dx * k, g.dy * k, g.dw * k, g.dh * k);
+            }
+          } else {
+            const e = this.els.get(this.key(c));
+            if (e && e.readyState >= 2 && e.videoWidth) {
+              const g = clipGeometry(c, e.videoWidth, e.videoHeight);
+              ctx.drawImage(e, g.sx, g.sy, g.sw, g.sh, g.dx * k, g.dy * k, g.dw * k, g.dh * k);
+            }
+          }
+        }
+        ctx.restore();
       });
     }
     this.drawOverlay();
@@ -222,8 +261,9 @@ export class Player {
   /** Source frame layout while editing a crop: the whole uncropped frame, fitted. */
   sourceBox(c) {
     const m = mediaById(c.mediaId);
-    const e = this.els.get(this.key(c));
-    const sw = (e && e.videoWidth) || m.width, sh = (e && e.videoHeight) || m.height;
+    const e = m && m.isImage ? this.imgFor(m) : this.els.get(this.key(c));
+    const sw = (e && (e.videoWidth || e.naturalWidth)) || m.width;
+    const sh = (e && (e.videoHeight || e.naturalHeight)) || m.height;
     const W = this.overlay.width, H = this.overlay.height;
     const s = Math.min(W / sw, H / sh) * 0.92;
     const w = sw * s, h = sh * s;
@@ -231,7 +271,16 @@ export class Player {
   }
 
   drawCropSource(c) {
-    // make sure the frame at the playhead (clamped into the clip) is shown
+    const m = mediaById(c.mediaId);
+    if (!m) return;
+    if (m.isImage) {
+      const img = this.imgFor(m);
+      if (!img || !img.complete || !img.naturalWidth) return;
+      const b = this.sourceBox(c);
+      const r = this.canvas.width / this.overlay.width;
+      this.ctx.drawImage(img, b.x * r, b.y * r, b.w * r, b.h * r);
+      return;
+    }
     const e = this.elFor(c);
     if (!e) return;
     const t = clamp(state.playhead, c.start, c.start + (c.out - c.in) - 1e-3);
@@ -260,7 +309,6 @@ export class Player {
       o.strokeStyle = '#ffd400';
       o.lineWidth = 2 * dpr;
       o.strokeRect(rx, ry, rw, rh);
-      // thirds
       o.strokeStyle = 'rgba(255,212,0,0.35)';
       o.lineWidth = 1 * dpr;
       o.beginPath();
@@ -270,13 +318,13 @@ export class Player {
       }
       o.stroke();
       o.fillStyle = '#ffd400';
-      for (const [hx, hy] of this.cropHandles(rx, ry, rw, rh)) o.fillRect(hx - 5 * dpr, hy - 5 * dpr, 10 * dpr, 10 * dpr);
+      for (const [hx, hy] of this.boxHandles(rx, ry, rw, rh)) o.fillRect(hx - 5 * dpr, hy - 5 * dpr, 10 * dpr, 10 * dpr);
       o.font = `${12 * dpr}px system-ui, sans-serif`;
       o.fillStyle = '#ffd400';
       o.fillText(`Crop ${Math.round(rw / b.w * b.sw)} × ${Math.round(rh / b.h * b.sh)}`, rx + 6 * dpr, ry - 8 * dpr > 12 * dpr ? ry - 8 * dpr : ry + 18 * dpr);
       return;
     }
-    // Selected visible video clip: bounding box for moving it around.
+
     const c = this.transformTarget();
     if (!c) return;
     const g = this.clipBox(c);
@@ -286,8 +334,22 @@ export class Player {
     o.lineWidth = 1.5 * dpr;
     o.strokeRect(g.x, g.y, g.w, g.h);
     o.setLineDash([]);
+
+    if (c.kind === 'shape') {
+      o.fillStyle = '#b6f53c';
+      for (const [hx, hy] of this.boxHandles(g.x, g.y, g.w, g.h)) {
+        o.fillRect(hx - 4 * dpr, hy - 4 * dpr, 8 * dpr, 8 * dpr);
+      }
+    } else if (c.kind === 'text') {
+      o.fillStyle = '#b6f53c';
+      for (const [hx, hy] of this.cornerHandles(g.x, g.y, g.w, g.h)) {
+        o.fillRect(hx - 4 * dpr, hy - 4 * dpr, 8 * dpr, 8 * dpr);
+      }
+    }
+
     if (this.drag && this.drag.mode === 'move' && this.drag.snapped) {
       o.strokeStyle = 'rgba(255,212,0,0.85)';
+      o.lineWidth = 1 * dpr;
       o.beginPath();
       if (this.drag.snapped.x) { o.moveTo(W / 2, 0); o.lineTo(W / 2, H); }
       if (this.drag.snapped.y) { o.moveTo(0, H / 2); o.lineTo(W, H / 2); }
@@ -295,8 +357,11 @@ export class Player {
     }
   }
 
-  cropHandles(x, y, w, h) {
+  boxHandles(x, y, w, h) {
     return [[x, y], [x + w / 2, y], [x + w, y], [x + w, y + h / 2], [x + w, y + h], [x + w / 2, y + h], [x, y + h], [x, y + h / 2]];
+  }
+  cornerHandles(x, y, w, h) {
+    return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
   }
 
   transformTarget() {
@@ -306,10 +371,15 @@ export class Player {
   }
 
   clipBox(c) {
+    const P = state.project;
+    const k = this.overlay.width / P.width;
+    if (isGraphic(c)) {
+      const m = measureGraphicBox(this.ctx, c, P.width, P.height);
+      return { x: (m.cx - m.w / 2) * k, y: (m.cy - m.h / 2) * k, w: m.w * k, h: m.h * k, cx: m.cx * k, cy: m.cy * k, k };
+    }
     const m = mediaById(c.mediaId);
     if (!m) return null;
     const g = clipGeometry(c, m.width, m.height);
-    const k = this.overlay.width / state.project.width;
     return { x: g.dx * k, y: g.dy * k, w: g.dw * k, h: g.dh * k, k };
   }
 
@@ -320,6 +390,24 @@ export class Player {
     return { x: (e.clientX - r.left) * dpr, y: (e.clientY - r.top) * dpr };
   }
 
+  hitBoxHandle(p, g, kind) {
+    const dpr = window.devicePixelRatio || 1;
+    if (kind === 'shape') {
+      const names = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+      const hs = this.boxHandles(g.x, g.y, g.w, g.h);
+      for (let i = 0; i < hs.length; i++) {
+        if (Math.abs(p.x - hs[i][0]) < 9 * dpr && Math.abs(p.y - hs[i][1]) < 9 * dpr) return names[i];
+      }
+    } else if (kind === 'text') {
+      const names = ['nw', 'ne', 'se', 'sw'];
+      const hs = this.cornerHandles(g.x, g.y, g.w, g.h);
+      for (let i = 0; i < hs.length; i++) {
+        if (Math.abs(p.x - hs[i][0]) < 9 * dpr && Math.abs(p.y - hs[i][1]) < 9 * dpr) return names[i];
+      }
+    }
+    return null;
+  }
+
   onDown(e) {
     const p = this.pos(e);
     const dpr = window.devicePixelRatio || 1;
@@ -327,7 +415,7 @@ export class Player {
     if (cc) {
       const b = this.sourceBox(cc), cr = cc.crop;
       const rx = b.x + cr.l * b.w, ry = b.y + cr.t * b.h, rw = b.w * (1 - cr.l - cr.r), rh = b.h * (1 - cr.t - cr.b);
-      const hs = this.cropHandles(rx, ry, rw, rh);
+      const hs = this.boxHandles(rx, ry, rw, rh);
       const names = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
       let handle = null;
       hs.forEach(([hx, hy], i) => { if (Math.abs(p.x - hx) < 10 * dpr && Math.abs(p.y - hy) < 10 * dpr) handle = names[i]; });
@@ -340,7 +428,22 @@ export class Player {
     const c = this.transformTarget();
     if (!c) return;
     const g = this.clipBox(c);
-    if (!g || p.x < g.x || p.x > g.x + g.w || p.y < g.y || p.y > g.y + g.h) return;
+    if (!g) return;
+
+    const handle = this.hitBoxHandle(p, g, c.kind);
+    if (handle && c.kind === 'shape') {
+      this.drag = { mode: 'resize-shape', handle, clip: c, p0: p, x0: c.x, y0: c.y, w0: c.w, h0: c.h, k: g.k, committed: false };
+      this.overlay.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (handle && c.kind === 'text') {
+      const dist0 = Math.max(10, Math.hypot(p.x - g.cx, p.y - g.cy));
+      this.drag = { mode: 'scale-text', handle, clip: c, cx: g.cx, cy: g.cy, dist0, size0: c.size, committed: false };
+      this.overlay.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (p.x < g.x || p.x > g.x + g.w || p.y < g.y || p.y > g.y + g.h) return;
     this.drag = { mode: 'move', clip: c, p0: p, x0: c.x, y0: c.y, k: g.k, committed: false };
     this.overlay.setPointerCapture(e.pointerId);
   }
@@ -360,6 +463,45 @@ export class Player {
         if (d.snapped.y) y = 0;
       }
       d.clip.x = Math.round(x); d.clip.y = Math.round(y);
+    } else if (d.mode === 'resize-shape') {
+      const dx = (p.x - d.p0.x) / d.k, dy = (p.y - d.p0.y) / d.k;
+      const h = d.handle;
+      const keepRatio = e.shiftKey || !!d.clip.lockRatio;
+      const ratio = d.w0 / Math.max(1, d.h0);
+      let w = d.w0, hh = d.h0, x = d.x0, y = d.y0;
+      if (keepRatio) {
+        const hasX = h.includes('e') || h.includes('w');
+        const hasY = h.includes('n') || h.includes('s');
+        if (hasX && hasY) {
+          const wCand = Math.max(16, h.includes('e') ? d.w0 + dx : d.w0 - dx);
+          const hCand = Math.max(8, h.includes('s') ? d.h0 + dy : d.h0 - dy);
+          if (Math.abs(wCand / d.w0 - 1) >= Math.abs(hCand / d.h0 - 1)) {
+            w = wCand; hh = Math.max(8, w / ratio);
+          } else {
+            hh = hCand; w = Math.max(16, hh * ratio);
+          }
+          x = h.includes('e') ? d.x0 + (w - d.w0) / 2 : d.x0 - (w - d.w0) / 2;
+          y = h.includes('s') ? d.y0 + (hh - d.h0) / 2 : d.y0 - (hh - d.h0) / 2;
+        } else if (hasX) {
+          w = Math.max(16, h.includes('e') ? d.w0 + dx : d.w0 - dx);
+          hh = Math.max(8, w / ratio);
+          x = h.includes('e') ? d.x0 + (w - d.w0) / 2 : d.x0 - (w - d.w0) / 2;
+        } else if (hasY) {
+          hh = Math.max(8, h.includes('s') ? d.h0 + dy : d.h0 - dy);
+          w = Math.max(16, hh * ratio);
+          y = h.includes('s') ? d.y0 + (hh - d.h0) / 2 : d.y0 - (hh - d.h0) / 2;
+        }
+      } else {
+        if (h.includes('e')) { w = Math.max(16, d.w0 + dx); x = d.x0 + (w - d.w0) / 2; }
+        if (h.includes('w')) { w = Math.max(16, d.w0 - dx); x = d.x0 - (w - d.w0) / 2; }
+        if (h.includes('s')) { hh = Math.max(8, d.h0 + dy); y = d.y0 + (hh - d.h0) / 2; }
+        if (h.includes('n')) { hh = Math.max(8, d.h0 - dy); y = d.y0 - (hh - d.h0) / 2; }
+      }
+      d.clip.w = Math.round(w); d.clip.h = Math.round(hh);
+      d.clip.x = Math.round(x); d.clip.y = Math.round(y);
+    } else if (d.mode === 'scale-text') {
+      const dist = Math.max(10, Math.hypot(p.x - d.cx, p.y - d.cy));
+      d.clip.size = Math.round(clamp(d.size0 * (dist / d.dist0), 16, 300));
     } else {
       const b = d.box, c0 = d.crop0, min = 0.05;
       const dx = (p.x - d.p0.x) / b.w, dy = (p.y - d.p0.y) / b.h;
@@ -369,6 +511,19 @@ export class Player {
         const w = 1 - c0.l - c0.r, hh = 1 - c0.t - c0.b;
         cr.l = clamp(c0.l + dx, 0, 1 - w); cr.r = 1 - w - cr.l;
         cr.t = clamp(c0.t + dy, 0, 1 - hh); cr.b = 1 - hh - cr.t;
+      } else if (e.shiftKey && h.length === 2) {
+        const w0 = 1 - c0.l - c0.r, h0 = 1 - c0.t - c0.b;
+        const maxW = h.includes('w') ? 1 - c0.r : 1 - c0.l;
+        const maxH = h.includes('n') ? 1 - c0.b : 1 - c0.t;
+        const wCand = clamp(h.includes('w') ? w0 - dx : w0 + dx, min, maxW);
+        const hCand = clamp(h.includes('n') ? h0 - dy : h0 + dy, min, maxH);
+        const scale = Math.abs(wCand / w0 - 1) >= Math.abs(hCand / h0 - 1) ? wCand / w0 : hCand / h0;
+        const maxScale = Math.min(maxW / w0, maxH / h0);
+        const minScale = Math.max(min / w0, min / h0);
+        const s = clamp(scale, minScale, maxScale);
+        const nw = w0 * s, nh = h0 * s;
+        if (h.includes('w')) cr.l = 1 - c0.r - nw; else cr.r = 1 - c0.l - nw;
+        if (h.includes('n')) cr.t = 1 - c0.b - nh; else cr.b = 1 - c0.t - nh;
       } else {
         if (h.includes('w')) cr.l = clamp(c0.l + dx, 0, 1 - c0.r - min);
         if (h.includes('e')) cr.r = clamp(c0.r - dx, 0, 1 - c0.l - min);
@@ -384,6 +539,14 @@ export class Player {
     if (this.drag) { this.drag = null; emit('clipprops'); }
   }
 
+  onDbl() {
+    const c = this.transformTarget();
+    if (c && c.kind === 'text') {
+      const ta = document.getElementById('insp-text-input');
+      if (ta) { ta.focus(); ta.select(); }
+    }
+  }
+
   updateCursor(p) {
     let cur = 'default';
     const dpr = window.devicePixelRatio || 1;
@@ -392,14 +555,22 @@ export class Player {
       const b = this.sourceBox(cc), cr = cc.crop;
       const rx = b.x + cr.l * b.w, ry = b.y + cr.t * b.h, rw = b.w * (1 - cr.l - cr.r), rh = b.h * (1 - cr.t - cr.b);
       const curs = ['nwse-resize', 'ns-resize', 'nesw-resize', 'ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize', 'ew-resize'];
-      this.cropHandles(rx, ry, rw, rh).forEach(([hx, hy], i) => {
+      this.boxHandles(rx, ry, rw, rh).forEach(([hx, hy], i) => {
         if (Math.abs(p.x - hx) < 10 * dpr && Math.abs(p.y - hy) < 10 * dpr) cur = curs[i];
       });
       if (cur === 'default' && p.x > rx && p.x < rx + rw && p.y > ry && p.y < ry + rh) cur = 'move';
     } else {
       const c = this.transformTarget();
       const g = c && this.clipBox(c);
-      if (g && p.x >= g.x && p.x <= g.x + g.w && p.y >= g.y && p.y <= g.y + g.h) cur = 'move';
+      if (g) {
+        const handle = this.hitBoxHandle(p, g, c.kind);
+        if (handle) {
+          const map = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' };
+          cur = map[handle] || 'nwse-resize';
+        } else if (p.x >= g.x && p.x <= g.x + g.w && p.y >= g.y && p.y <= g.y + g.h) {
+          cur = 'move';
+        }
+      }
     }
     this.overlay.style.cursor = cur;
   }

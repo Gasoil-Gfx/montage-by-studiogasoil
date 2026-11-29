@@ -1,7 +1,8 @@
 import {
   state, emit, commit, pushUndo, snapshot, q, frame, clipEnd, clipDur, mediaById, clipById, totalDuration,
-  linkedOf, expandLinks, carveFor, splitClipGroup, addMediaClips, removeTrack, pickAudioTrack, MAX_TRACKS, EPS,
+  linkedOf, expandLinks, carveFor, splitClipGroup, addMediaClips, removeTrack, pickAudioTrack, isGraphic, isStill, MAX_TRACKS, EPS,
 } from './store.js';
+import { shapePresetById } from './graphics.js';
 import { clamp, el, fmtTC } from './util.js';
 
 const RULER = 28;
@@ -11,6 +12,7 @@ const EDGE_PX = 7;
 const COLORS = {
   bg: '#0d0e11', rowA: '#131418', rowB: '#111216', ruler: '#15161b', tick: '#3e424d', text: '#8e94a2',
   video: '#1f8a4c', videoDark: '#166135', audio: '#127362', audioDark: '#0d4f43', wave: 'rgba(92,255,234,0.8)',
+  textClip: '#3c5218', textClipDark: '#273610', shapeClip: '#3d3414', shapeClipDark: '#2a240e',
   sel: '#b6f53c', playhead: '#ff4d5a', snap: '#ffd400',
 };
 
@@ -309,14 +311,18 @@ export class Timeline {
     const y = this.rowTop(c.type, c.track) + 2, h = this.rowH - 4;
     const sel = state.selection.has(c.id);
     const isV = c.type === 'video';
+    const isTxt = c.kind === 'text';
+    const isShp = c.kind === 'shape';
     ctx.save();
     roundRect(ctx, x, y, Math.max(w, 2), h, 5);
-    ctx.fillStyle = isV ? (sel ? COLORS.video : COLORS.videoDark) : (sel ? COLORS.audio : COLORS.audioDark);
+    if (isTxt) ctx.fillStyle = sel ? COLORS.textClip : COLORS.textClipDark;
+    else if (isShp) ctx.fillStyle = sel ? COLORS.shapeClip : COLORS.shapeClipDark;
+    else ctx.fillStyle = isV ? (sel ? COLORS.video : COLORS.videoDark) : (sel ? COLORS.audio : COLORS.audioDark);
     ctx.fill();
     ctx.clip();
 
     const labelH = 16;
-    if (isV && m && m.thumbs && m.thumbs.length) {
+    if (isV && !isTxt && !isShp && m && m.thumbs && m.thumbs.length) {
       const th = h - labelH;
       const aspect = m.width && m.height ? m.width / m.height : 16 / 9;
       const tw = Math.max(20, th * aspect);
@@ -330,6 +336,27 @@ export class Timeline {
         if (img) ctx.drawImage(img, px, y + labelH, tw, th);
       }
       ctx.globalAlpha = 1;
+    }
+    if (isTxt) {
+      ctx.fillStyle = '#b6f53c';
+      ctx.fillRect(x, y, w, 2);
+      const snippet = String(c.text || '').replace(/\s+/g, ' ').trim() || '(empty text)';
+      ctx.fillStyle = 'rgba(244,245,247,0.85)';
+      ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(snippet, Math.max(x, 0) + 8, y + labelH + (h - labelH) / 2);
+    }
+    if (isShp) {
+      ctx.fillStyle = c.fillEnabled !== false ? (c.fill || '#ffd400') : (c.strokeColor || '#f4f5f7');
+      ctx.fillRect(x, y, w, 2);
+      const swX = Math.max(x, 0) + 12, swY = y + labelH + (h - labelH) / 2;
+      ctx.beginPath();
+      ctx.arc(swX, swY, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(244,245,247,0.82)';
+      ctx.font = '500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${shapePresetById(c.shape).label} (${c.w}×${c.h})`, swX + 10, swY);
     }
     if (!isV && m && m.peaks) {
       const { rate, data } = m.peaks;
@@ -352,11 +379,17 @@ export class Timeline {
         ctx.fillRect(px, mid - a, 1, a * 2);
       }
     }
-    // fades
-    if (!isV && (c.fadeIn > 0 || c.fadeOut > 0)) {
-      ctx.fillStyle = 'rgba(0,0,0,0.35)';
-      if (c.fadeIn > 0) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + c.fadeIn * this.zoom, y); ctx.lineTo(x, y + h); ctx.fill(); }
-      if (c.fadeOut > 0) { ctx.beginPath(); ctx.moveTo(x + w, y); ctx.lineTo(x + w - c.fadeOut * this.zoom, y); ctx.lineTo(x + w, y + h); ctx.fill(); }
+    // fades (supported on both sound AND visual/text/shape clips)
+    if (c.fadeIn > 0 || c.fadeOut > 0) {
+      ctx.fillStyle = 'rgba(0,0,0,0.42)';
+      if (c.fadeIn > 0) {
+        const fw = Math.min(w, c.fadeIn * this.zoom);
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + fw, y); ctx.lineTo(x, y + h); ctx.fill();
+      }
+      if (c.fadeOut > 0) {
+        const fw = Math.min(w, c.fadeOut * this.zoom);
+        ctx.beginPath(); ctx.moveTo(x + w, y); ctx.lineTo(x + w - fw, y); ctx.lineTo(x + w, y + h); ctx.fill();
+      }
     }
 
     // label strip
@@ -365,10 +398,12 @@ export class Timeline {
     ctx.fillStyle = '#fff';
     ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     ctx.textBaseline = 'middle';
-    let label = m ? m.name : '(missing)';
+    let label = isTxt ? 'Text' : isShp ? shapePresetById(c.shape).label : (m ? m.name : '(missing)');
     const tags = [];
-    if (isV && (c.crop.l || c.crop.t || c.crop.r || c.crop.b)) tags.push('crop');
-    if (isV && (c.scale !== 1 || c.x || c.y)) tags.push('xform');
+    if (isV && !isTxt && !isShp && c.crop && (c.crop.l || c.crop.t || c.crop.r || c.crop.b)) tags.push('crop');
+    if (isV && !isTxt && !isShp && (c.scale !== 1 || c.x || c.y)) tags.push('xform');
+    if (isV && c.opacity !== undefined && c.opacity < 0.999) tags.push(Math.round(c.opacity * 100) + '%');
+    if (c.fadeIn > 0 || c.fadeOut > 0) tags.push('fade');
     if (!isV && c.volume !== 1) tags.push(Math.round(c.volume * 100) + '%');
     if (tags.length) label = `[${tags.join(' ')}] ${label}`;
     let tx = Math.max(x, 0) + 6;
@@ -380,7 +415,7 @@ export class Timeline {
       tx += 13;
     }
     ctx.fillText(label, tx, y + labelH / 2 + 1);
-    if (m && m.missing) { ctx.fillStyle = 'rgba(255,60,60,0.35)'; ctx.fillRect(x, y, w, h); }
+    if (!isGraphic(c) && m && m.missing) { ctx.fillStyle = 'rgba(255,60,60,0.35)'; ctx.fillRect(x, y, w, h); }
     ctx.restore();
 
     ctx.lineWidth = sel ? 2 : 1;
@@ -583,24 +618,36 @@ export class Timeline {
       dt += this.snapDelta([o.start + dt], ex);
       for (const t of d.targets) {
         const ot = d.orig.get(t.id);
-        dt = Math.max(dt, -ot.in, -ot.start);
+        if (isStill(t)) dt = Math.max(dt, -ot.start);
+        else dt = Math.max(dt, -ot.in, -ot.start);
         dt = Math.min(dt, (ot.out - ot.in) - f);
       }
       dt = q(dt);
-      for (const t of d.targets) { const ot = d.orig.get(t.id); t.start = ot.start + dt; t.in = ot.in + dt; }
+      for (const t of d.targets) {
+        const ot = d.orig.get(t.id);
+        t.start = ot.start + dt;
+        if (isStill(t)) { t.in = 0; t.out = Math.max(f, (ot.out - ot.in) - dt); }
+        else t.in = ot.in + dt;
+      }
     } else {
       dt += this.snapDelta([o.start + (o.out - o.in) + dt], ex);
       for (const t of d.targets) {
         const ot = d.orig.get(t.id);
-        const m = mediaById(t.mediaId);
-        if (m) dt = Math.min(dt, m.duration - ot.out);
+        if (!isStill(t)) {
+          const m = mediaById(t.mediaId);
+          if (m) dt = Math.min(dt, m.duration - ot.out);
+        }
         dt = Math.max(dt, -(ot.out - ot.in) + f);
       }
       dt = q(dt);
       for (const t of d.targets) {
         const ot = d.orig.get(t.id);
-        const m = mediaById(t.mediaId);
-        t.out = Math.min(m ? m.duration : Infinity, ot.out + dt);
+        if (isStill(t)) {
+          t.out = Math.max(f, ot.out + dt);
+        } else {
+          const m = mediaById(t.mediaId);
+          t.out = Math.min(m ? m.duration : Infinity, ot.out + dt);
+        }
       }
     }
     for (const t of d.targets) {

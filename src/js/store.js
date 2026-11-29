@@ -1,4 +1,5 @@
 import { uid, clamp } from './util.js';
+import { TEXT_FONTS, shapePresetById } from './graphics.js';
 
 export const MAX_TRACKS = 5;
 export const EPS = 1e-6;
@@ -60,8 +61,22 @@ export const q = t => Math.round(t * state.project.fps) / state.project.fps;
 export const frame = () => 1 / state.project.fps;
 export const clipDur = c => c.out - c.in;
 export const clipEnd = c => c.start + c.out - c.in;
-export const mediaById = id => state.media.find(m => m.id === id);
+export const mediaById = id => (id ? state.media.find(m => m.id === id) : null);
 export const clipById = id => state.clips.find(c => c.id === id);
+export const isGraphic = c => !!c && (c.kind === 'text' || c.kind === 'shape');
+export const isStill = c => {
+  if (!c) return false;
+  if (isGraphic(c)) return true;
+  const m = mediaById(c.mediaId);
+  return !!(m && m.isImage);
+};
+export function clipAlpha(c, t) {
+  const local = t - c.start, dur = c.out - c.in;
+  let a = c.opacity !== undefined ? c.opacity : 1;
+  if (c.fadeIn > 0 && local < c.fadeIn) a *= clamp(local / c.fadeIn, 0, 1);
+  if (c.fadeOut > 0 && local > dur - c.fadeOut) a *= clamp((dur - local) / c.fadeOut, 0, 1);
+  return clamp(a, 0, 1);
+}
 export const totalDuration = () => state.clips.reduce((m, c) => Math.max(m, clipEnd(c)), 0);
 export const clipsOn = (type, track) => state.clips.filter(c => c.type === type && c.track === track);
 
@@ -112,8 +127,81 @@ function newClip(media, type, track, start) {
   const c = {
     id: uid(), mediaId: media.id, type, track, start: q(start), in: 0, out: media.duration, linkId: null,
   };
-  if (type === 'video') Object.assign(c, { crop: { l: 0, t: 0, r: 0, b: 0 }, scale: 1, x: 0, y: 0 });
+  if (type === 'video') Object.assign(c, { kind: 'media', crop: { l: 0, t: 0, r: 0, b: 0 }, scale: 1, x: 0, y: 0, opacity: 1, fadeIn: 0, fadeOut: 0 });
   else Object.assign(c, { volume: 1, fadeIn: 0, fadeOut: 0 });
+  return c;
+}
+
+/** Pick the lowest free video track over [start, start+dur), adding a new track above existing video if needed. */
+export function pickVideoTrackForOverlay(start, dur) {
+  const end = start + dur;
+  const free = i => !state.clips.some(c => c.type === 'video' && c.track === i && c.start < end - EPS && clipEnd(c) > start + EPS);
+  // Prefer placing overlays on a free track above any active clip (check from highest occupied + 1, or track 0 if empty).
+  let topBusy = -1;
+  for (let i = 0; i < state.tracks.video.length; i++) if (!free(i)) topBusy = i;
+  const candidate = topBusy + 1;
+  if (candidate < state.tracks.video.length) return candidate;
+  if (state.tracks.video.length < MAX_TRACKS) {
+    state.tracks.video.push({ hidden: false });
+    return state.tracks.video.length - 1;
+  }
+  return state.tracks.video.length - 1;
+}
+
+export function addTextClip(start = state.playhead) {
+  const dur = 5;
+  const s = q(Math.max(0, start));
+  commit();
+  const track = pickVideoTrackForOverlay(s, dur);
+  const c = {
+    id: uid(), mediaId: null, type: 'video', kind: 'text', track, start: s, in: 0, out: dur, linkId: null,
+    x: 0, y: 0, rotation: 0, opacity: 1, fadeIn: 0, fadeOut: 0,
+    text: 'Your text here',
+    font: TEXT_FONTS[0][0],
+    size: Math.max(36, Math.round(state.project.height * 0.068)),
+    weight: '700',
+    italic: false,
+    align: 'center',
+    color: '#ffffff',
+    strokeColor: '#000000',
+    strokeWidth: 4,
+    bgEnabled: false,
+    bgColor: '#0a0a0c',
+    bgOpacity: 0.78,
+    bgRadius: 12,
+    bgPadX: 28,
+    bgPadY: 14,
+    shadow: false,
+  };
+  state.clips.push(c);
+  carveFor([c]);
+  state.selection = new Set([c.id]);
+  return c;
+}
+
+export function addShapeClip(shapeId = 'rect', start = state.playhead) {
+  const preset = shapePresetById(shapeId);
+  const dur = 5;
+  const s = q(Math.max(0, start));
+  const scaleRef = state.project.height / 1080;
+  commit();
+  const track = pickVideoTrackForOverlay(s, dur);
+  const c = {
+    id: uid(), mediaId: null, type: 'video', kind: 'shape', track, start: s, in: 0, out: dur, linkId: null,
+    x: 0, y: 0,
+    w: Math.max(20, Math.round(preset.w * scaleRef)),
+    h: Math.max(8, Math.round(preset.h * scaleRef)),
+    rotation: 0, opacity: 1, fadeIn: 0, fadeOut: 0,
+    shape: preset.id,
+    fill: preset.fill,
+    fillEnabled: preset.fillEnabled,
+    strokeColor: '#f4f5f7',
+    strokeWidth: preset.strokeWidth,
+    radius: Math.round((preset.radius || 0) * scaleRef),
+  };
+  state.clips.push(c);
+  carveFor([c]);
+  state.selection = new Set([c.id]);
   return c;
 }
 
@@ -128,16 +216,24 @@ export function carve(type, track, s, e, exclude = new Set()) {
       state.selection.delete(c.id);
     } else if (cs < s && ce > e) {
       const right = structuredClone(c);
-      right.id = uid(); right.start = e; right.in = c.in + (e - cs); right.linkId = null;
+      right.id = uid(); right.start = e; right.linkId = null;
+      if (isStill(c)) {
+        right.in = 0; right.out = ce - e;
+        c.in = 0; c.out = s - cs;
+      } else {
+        right.in = c.in + (e - cs);
+        c.out = c.in + (s - cs);
+      }
       if (right.fadeIn !== undefined) right.fadeIn = 0;
-      c.out = c.in + (s - cs);
       if (c.fadeOut !== undefined) c.fadeOut = 0;
       state.clips.push(right);
     } else if (cs < s) {
-      c.out = c.in + (s - cs);
+      c.out = isStill(c) ? (s - cs) : (c.in + (s - cs));
     } else {
       const d = e - cs;
-      c.start = e; c.in += d;
+      c.start = e;
+      if (isStill(c)) c.out = Math.max(frame(), ce - e);
+      else c.in += d;
     }
   }
 }
@@ -189,8 +285,15 @@ export function splitClipGroup(c, t, solo = false) {
     const right = structuredClone(g);
     right.id = uid();
     right.start = t;
-    right.in = g.in + (t - g.start);
-    g.out = right.in;
+    if (isStill(g)) {
+      const leftDur = t - g.start;
+      const rightDur = clipEnd(g) - t;
+      g.in = 0; g.out = leftDur;
+      right.in = 0; right.out = rightDur;
+    } else {
+      right.in = g.in + (t - g.start);
+      g.out = right.in;
+    }
     if (g.fadeOut !== undefined) { right.fadeIn = 0; g.fadeOut = 0; }
     rights.push(right);
   }

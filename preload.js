@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('api', {
   showItem: p => ipcRenderer.invoke('shell:showItem', p),
   openExternal: url => ipcRenderer.invoke('shell:openExternal', url),
   getUpdate: () => ipcRenderer.invoke('app:getUpdate'),
+  checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
+  getVersion: () => ipcRenderer.invoke('app:version'),
   onUpdate: cb => {
     const h = (_e, v) => cb(v);
     ipcRenderer.on('app:update', h);

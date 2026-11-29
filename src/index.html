@@ -99,6 +99,12 @@
       <button id="btn-split" class="ghost" title="Split at playhead (S)"><svg viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M4 8h5v8H4zM15 8h5v8h-5z"/></svg>Split</button>
       <button id="btn-delete" class="ghost" title="Delete selected (Del)"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>Delete</button>
       <div class="vsep"></div>
+      <button id="btn-add-text" class="ghost" title="Add text layer (T)"><svg viewBox="0 0 24 24"><path d="M4 6h16M12 6v13M8 19h8"/></svg>Text</button>
+      <div class="shape-picker">
+        <button id="btn-add-shape" class="ghost" title="Add preset shape layer"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><circle cx="17" cy="7" r="4"/><path d="M12 13l7 8H5z"/></svg>Shape</button>
+        <div id="shape-menu" class="shape-menu" hidden></div>
+      </div>
+      <div class="vsep"></div>
       <label class="toggle" title="Snap clips & playhead to edges (N)">
         <input type="checkbox" id="snap" checked><span class="switch"></span>Snap
       </label>
@@ -124,7 +130,11 @@
     </div>
   </section>
 
-  <footer class="statusbar"><span id="status-text"></span></footer>
+  <footer class="statusbar">
+    <span id="status-text"></span>
+    <div class="spacer"></div>
+    <button id="btn-check-update" class="status-btn" title="Check GitHub Releases for updates"></button>
+  </footer>
   <div id="toast" class="toast"></div>
   <div id="modal-root"></div>
   <div id="media-pool" class="media-pool"></div>

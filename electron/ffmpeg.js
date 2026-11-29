@@ -28,6 +28,9 @@ function parseRate(r) {
   return b ? a / b : a;
 }
 
+const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp']);
+const IMAGE_CODECS = new Set(['png', 'mjpeg', 'webp', 'bmp', 'tiff']);
+
 function probe(file) {
   return new Promise((resolve, reject) => {
     execFile(FFPROBE, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file],
@@ -38,9 +41,12 @@ function probe(file) {
         const streams = info.streams || [];
         const v = streams.find(s => s.codec_type === 'video' && !(s.disposition && s.disposition.attached_pic));
         const a = streams.find(s => s.codec_type === 'audio');
-        const duration = parseFloat(info.format && info.format.duration) ||
+        const ext = path.extname(file).slice(1).toLowerCase();
+        const rawDur = parseFloat(info.format && info.format.duration) ||
           parseFloat(v && v.duration) || parseFloat(a && a.duration) || 0;
-        if (!(v || a) || !(duration > 0)) return reject(new Error('Not a supported video or audio file'));
+        const isImage = !!v && !a && (IMAGE_EXT.has(ext) || (IMAGE_CODECS.has(v.codec_name) && rawDur <= 0.1));
+        const duration = isImage ? 5 : rawDur;
+        if (!(v || a) || !(duration > 0)) return reject(new Error('Not a supported video, image, or audio file'));
 
         let width = v ? v.width : 0, height = v ? v.height : 0;
         let rot = v && v.tags && v.tags.rotate ? parseFloat(v.tags.rotate) : 0;
@@ -48,16 +54,15 @@ function probe(file) {
         if (sd) rot = parseFloat(sd.rotation) || 0;
         if (Math.abs(rot) % 180 === 90) [width, height] = [height, width];
 
-        let fps = v ? (parseRate(v.avg_frame_rate) || parseRate(v.r_frame_rate)) : 0;
+        let fps = v && !isImage ? (parseRate(v.avg_frame_rate) || parseRate(v.r_frame_rate)) : 0;
         if (!(fps > 0 && fps <= 240)) fps = 30;
 
-        const formatBitrate = parseInt(info.format && info.format.bit_rate, 10) || 0;
+        const formatBitrate = isImage ? 0 : (parseInt(info.format && info.format.bit_rate, 10) || 0);
         const abitrate = parseInt(a && a.bit_rate, 10) || (!v ? formatBitrate : 0);
-        const vbitrate = parseInt(v && v.bit_rate, 10) ||
-          (v && formatBitrate ? Math.max(100000, formatBitrate - (abitrate || (a ? 128000 : 0))) : 0);
+        const vbitrate = isImage ? 0 : (parseInt(v && v.bit_rate, 10) ||
+          (v && formatBitrate ? Math.max(100000, formatBitrate - (abitrate || (a ? 128000 : 0))) : 0));
         const sampleRate = parseInt(a && a.sample_rate, 10) || 48000;
         const channels = parseInt(a && a.channels, 10) || 2;
-        const ext = path.extname(file).slice(1).toLowerCase();
 
         resolve({
           path: file,
@@ -65,6 +70,7 @@ function probe(file) {
           url: pathToFileURL(file).href,
           ext,
           duration,
+          isImage,
           hasVideo: !!v,
           hasAudio: !!a,
           width, height, fps,
@@ -235,19 +241,45 @@ function buildArgs(plan, outPath, extra = {}) {
 
   const vclips = audioOnly ? [] : plan.videoClips;
   const aclips = dropAudio ? [] : plan.audioClips;
-  for (const c of [...vclips, ...aclips]) {
+  for (const c of vclips) {
+    if (c.kind === 'text' || c.kind === 'shape') {
+      const pngPath = (extra.pngPaths && extra.pngPaths.get(c)) || c.pngPath;
+      args.push('-loop', '1', '-framerate', n3(P.fps), '-t', n3(c.dur), '-i', pngPath);
+    } else if (c.isImage) {
+      args.push('-loop', '1', '-framerate', n3(P.fps), '-t', n3(c.dur), '-i', c.path);
+    } else {
+      args.push('-ss', n3(c.in), '-t', n3(c.dur), '-i', c.path);
+    }
+    c.idx = idx++;
+  }
+  for (const c of aclips) {
     args.push('-ss', n3(c.in), '-t', n3(c.dur), '-i', c.path);
     c.idx = idx++;
   }
+
+  const alphaChain = c => {
+    const parts = [];
+    const op = c.opacity !== undefined ? c.opacity : 1;
+    if (op < 0.999) parts.push(`colorchannelmixer=aa=${n3(op)}`);
+    if (c.fadeIn > 0) parts.push(`fade=t=in:st=0:d=${n3(c.fadeIn)}:alpha=1`);
+    if (c.fadeOut > 0) parts.push(`fade=t=out:st=${n3(Math.max(0, c.dur - c.fadeOut))}:d=${n3(c.fadeOut)}:alpha=1`);
+    return parts.length ? ',' + parts.join(',') : '';
+  };
 
   const f = [];
   if (!audioOnly) {
     let last = `[${baseIdx}:v]`;
     vclips.forEach((c, i) => {
-      const g = geometry(c, P);
       const S = n3(c.start), E = n3(c.start + c.dur);
-      f.push(`[${c.idx}:v]setpts=PTS-STARTPTS,crop=${g.cw}:${g.ch}:${g.cx}:${g.cy},scale=${g.dw}:${g.dh},setsar=1,format=yuva420p,setpts=PTS+${S}/TB[v${i}]`);
-      f.push(`${last}[v${i}]overlay=x=${g.dx}:y=${g.dy}:eof_action=pass:enable='between(t,${S},${E})'[o${i}]`);
+      const af = alphaChain(c);
+      if (c.kind === 'text' || c.kind === 'shape') {
+        f.push(`[${c.idx}:v]setpts=PTS-STARTPTS,format=rgba${af},format=yuva420p,setpts=PTS+${S}/TB[v${i}]`);
+        f.push(`${last}[v${i}]overlay=x=0:y=0:eof_action=pass:enable='between(t,${S},${E})'[o${i}]`);
+      } else {
+        const g = geometry(c, P);
+        f.push(`[${c.idx}:v]setpts=PTS-STARTPTS,crop=${g.cw}:${g.ch}:${g.cx}:${g.cy},scale=${g.dw}:${g.dh},setsar=1,format=rgba${af},format=yuva420p,setpts=PTS+${S}/TB[v${i}]`);
+        f.push(`${last}[v${i}]overlay=x=${g.dx}:y=${g.dy}:eof_action=pass:enable='between(t,${S},${E})'[o${i}]`);
+      }
       last = `[o${i}]`;
     });
     f.push(`${last}format=yuv420p[vout]`);
@@ -317,13 +349,31 @@ let current = null;
 
 function runExport(plan, outPath, onProgress) {
   return new Promise(resolve => {
+    const tempFiles = [];
     let listFile = null;
+    const pngPaths = new Map();
     if (plan.mode === 'copy' && plan.copy && plan.copy.segments.length > 1) {
       listFile = path.join(os.tmpdir(), `montage-concat-${crypto.randomBytes(6).toString('hex')}.txt`);
       fs.writeFileSync(listFile, buildConcatList(plan.copy.path, plan.copy.segments), 'utf8');
+      tempFiles.push(listFile);
     }
-    const cleanup = () => { if (listFile) { try { fs.unlinkSync(listFile); } catch {} listFile = null; } };
-    const args = buildArgs(plan, outPath, { listFile });
+    if (plan.videoClips && plan.mode !== 'copy') {
+      for (const c of plan.videoClips) {
+        if ((c.kind === 'text' || c.kind === 'shape') && c.pngData) {
+          const p = path.join(os.tmpdir(), `montage-gfx-${crypto.randomBytes(6).toString('hex')}.png`);
+          fs.writeFileSync(p, Buffer.from(c.pngData, 'base64'));
+          pngPaths.set(c, p);
+          tempFiles.push(p);
+        }
+      }
+    }
+    const cleanup = () => {
+      while (tempFiles.length) {
+        const f = tempFiles.pop();
+        try { fs.unlinkSync(f); } catch {}
+      }
+    };
+    const args = buildArgs(plan, outPath, { listFile, pngPaths });
     const p = spawn(FFMPEG, args, { windowsHide: true });
     current = p;
     let err = '', buf = '', canceled = false;

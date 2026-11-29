@@ -20,6 +20,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 const MEDIA_EXT = ['mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'ts', 'mts', '3gp',
+  'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif',
   'mp3', 'wav', 'aac', 'm4a', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'aif'];
 
 let win;
@@ -46,32 +47,40 @@ function assetForPlatform(assets = []) {
 }
 
 function checkForUpdates() {
-  const req = https.get(`https://api.github.com/repos/${REPO_SLUG}/releases/latest`, {
-    headers: { 'User-Agent': `Montage/${app.getVersion()}`, Accept: 'application/vnd.github+json' },
-    timeout: 8000,
-  }, res => {
-    if (res.statusCode !== 200) { res.resume(); return; }
-    let body = '';
-    res.setEncoding('utf8');
-    res.on('data', chunk => { body += chunk; if (body.length > 262144) res.destroy(); });
-    res.on('end', () => {
-      try {
-        const rel = JSON.parse(body);
-        const latest = String(rel.tag_name || '').replace(/^v/i, '');
-        if (!latest || !isNewerVersion(latest, app.getVersion())) return;
-        pendingUpdate = {
-          current: app.getVersion(),
-          latest,
-          url: assetForPlatform(rel.assets) || rel.html_url || `https://github.com/${REPO_SLUG}/releases/latest`,
-          releaseUrl: rel.html_url || `https://github.com/${REPO_SLUG}/releases/latest`,
-          notes: String(rel.body || '').trim(),
-        };
-        if (win && !win.isDestroyed()) win.webContents.send('app:update', pendingUpdate);
-      } catch { /* ignore parse errors */ }
+  return new Promise(resolve => {
+    const current = app.getVersion();
+    const req = https.get(`https://api.github.com/repos/${REPO_SLUG}/releases/latest`, {
+      headers: { 'User-Agent': `Montage/${current}`, Accept: 'application/vnd.github+json' },
+      timeout: 8000,
+    }, res => {
+      if (res.statusCode !== 200) { res.resume(); return resolve({ status: 'error', current }); }
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { body += chunk; if (body.length > 262144) res.destroy(); });
+      res.on('end', () => {
+        try {
+          const rel = JSON.parse(body);
+          const latest = String(rel.tag_name || '').replace(/^v/i, '');
+          if (!latest || !isNewerVersion(latest, current)) {
+            return resolve({ status: 'up-to-date', current, latest: latest || current });
+          }
+          pendingUpdate = {
+            current,
+            latest,
+            url: assetForPlatform(rel.assets) || rel.html_url || `https://github.com/${REPO_SLUG}/releases/latest`,
+            releaseUrl: rel.html_url || `https://github.com/${REPO_SLUG}/releases/latest`,
+            notes: String(rel.body || '').trim(),
+          };
+          if (win && !win.isDestroyed()) win.webContents.send('app:update', pendingUpdate);
+          resolve({ status: 'available', current, update: pendingUpdate });
+        } catch {
+          resolve({ status: 'error', current });
+        }
+      });
     });
+    req.on('error', () => resolve({ status: 'error', current }));
+    req.on('timeout', () => { req.destroy(); resolve({ status: 'error', current }); });
   });
-  req.on('error', () => {});
-  req.on('timeout', () => req.destroy());
 }
 
 function createWindow() {
@@ -132,7 +141,7 @@ ipcMain.handle('dialog:openMedia', async () => {
   const r = await dialog.showOpenDialog(win, {
     title: 'Import media',
     properties: ['openFile', 'multiSelections'],
-    filters: [{ name: 'Video & audio', extensions: MEDIA_EXT }, { name: 'All files', extensions: ['*'] }],
+    filters: [{ name: 'Video, image & audio', extensions: MEDIA_EXT }, { name: 'All files', extensions: ['*'] }],
   });
   return r.canceled ? [] : r.filePaths;
 });
@@ -182,6 +191,8 @@ ipcMain.handle('export:start', (e, plan, outPath) =>
 ipcMain.handle('export:cancel', () => ff.cancelExport());
 ipcMain.handle('shell:showItem', (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle('app:getUpdate', () => pendingUpdate);
+ipcMain.handle('app:checkUpdate', () => checkForUpdates());
+ipcMain.handle('app:version', () => app.getVersion());
 ipcMain.handle('shell:openExternal', (_e, url) => {
   if (typeof url === 'string' && url.startsWith(`https://github.com/${REPO_SLUG}`)) {
     return shell.openExternal(url);

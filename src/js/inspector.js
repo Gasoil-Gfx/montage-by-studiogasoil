@@ -1,6 +1,10 @@
 import {
   state, emit, commit, selectedClips, mediaById, clipDur, clipEnd, linkedOf, unlink, relinkSelection, clampScale,
+  isGraphic,
 } from './store.js';
+import {
+  TEXT_FONTS, TEXT_STYLES, SHAPE_PRESETS, COLOR_SWATCHES, shapePresetById, getRecentColors, addRecentColor,
+} from './graphics.js';
 import { el, fmtTC, clamp } from './util.js';
 
 const RES_PRESETS = [
@@ -22,7 +26,8 @@ export class Inspector {
 
   /** Re-render unless the user is typing/dragging in one of our inputs. */
   update(force = false) {
-    if (!force && this.root.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') {
+    const ae = document.activeElement;
+    if (!force && ae && this.root.contains(ae) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName)) {
       this.refreshValues();
       return;
     }
@@ -40,9 +45,13 @@ export class Inspector {
         el('h3', {}, `${v.length + a.length} clips selected`),
         el('p', { class: 'muted small' }, 'Select a single clip to edit its properties. You can still move, split or delete them together.')));
     }
-    if (v.length === 1) R.append(this.videoPanel(v[0]));
+    if (v.length === 1) {
+      if (v[0].kind === 'text') R.append(this.textPanel(v[0]));
+      else if (v[0].kind === 'shape') R.append(this.shapePanel(v[0]));
+      else R.append(this.videoPanel(v[0]));
+    }
     if (a.length === 1) R.append(this.audioPanel(a[0]));
-    if (v.length === 1 && a.length === 1 && (!v[0].linkId || v[0].linkId !== a[0].linkId)) {
+    if (v.length === 1 && !isGraphic(v[0]) && a.length === 1 && (!v[0].linkId || v[0].linkId !== a[0].linkId)) {
       R.append(el('div', { class: 'insp-section' },
         el('button', { class: 'wide', onclick: () => { if (relinkSelection()) emit('clips'); } }, 'Link video + audio')));
     }
@@ -85,16 +94,93 @@ export class Inspector {
     return el('div', { class: 'mini-field' }, el('label', {}, label), el('div', { class: 'num' }, num, el('span', { class: 'unit' }, unit)));
   }
 
-  header(c, kind) {
+  colorField(label, value, onChange) {
+    const cur = (value || '#f4f5f7').toLowerCase();
+    const picker = el('input', { type: 'color', value: cur, class: 'color-input' });
+    const hex = el('span', { class: 'mono small muted' }, cur.toUpperCase());
+    picker.addEventListener('input', this.live(() => {
+      onChange(picker.value);
+      hex.textContent = picker.value.toUpperCase();
+    }));
+    picker.addEventListener('change', () => {
+      addRecentColor(picker.value);
+      this.done();
+      this.render();
+    });
+    const pickSwatch = col => {
+      commit();
+      addRecentColor(col);
+      onChange(col);
+      emit('clipprops');
+      this.render();
+    };
+    const row = el('div', { class: 'color-row' }, picker, hex);
+    const presets = el('div', { class: 'swatches' }, COLOR_SWATCHES.map(col => el('button', {
+      class: 'swatch' + (col.toLowerCase() === cur ? ' active' : ''),
+      style: `background:${col}`,
+      title: col.toUpperCase(),
+      onclick: () => pickSwatch(col),
+    })));
+    const rec = getRecentColors();
+    const recentBlock = rec.length
+      ? el('div', { class: 'recent-colors' },
+        el('span', { class: 'recent-label' }, 'Recent'),
+        el('div', { class: 'swatches recent' }, rec.map(col => el('button', {
+          class: 'swatch' + (col.toLowerCase() === cur ? ' active' : ''),
+          style: `background:${col}`,
+          title: `Recent: ${col.toUpperCase()}`,
+          onclick: () => pickSwatch(col),
+        }))))
+      : null;
+    return el('div', { class: 'field' }, el('label', {}, label), row, presets, recentBlock);
+  }
+
+  toggleRow(label, checked, onChange) {
+    const chk = el('input', { type: 'checkbox', checked });
+    chk.addEventListener('change', () => {
+      commit();
+      onChange(chk.checked);
+      emit('clipprops');
+      this.render();
+    });
+    return el('label', { class: 'toggle-row' }, el('span', {}, label), chk, el('span', { class: 'switch' }));
+  }
+
+  fadeSection(sec, c) {
+    sec.append(el('h4', {}, 'Opacity & fades'));
+    sec.append(this.slider({
+      label: 'Opacity', min: 0, max: 1, step: 0.01, value: c.opacity !== undefined ? c.opacity : 1, unit: '%',
+      fmt: v => v * 100, parse: v => v / 100, onChange: v => { c.opacity = v; },
+    }));
+    const dur = clipDur(c);
+    const maxFade = Math.max(0.1, Math.min(10, dur));
+    sec.append(this.slider({
+      label: 'Fade in', min: 0, max: maxFade, step: 0.05, value: c.fadeIn || 0, unit: 's',
+      onChange: v => { c.fadeIn = Math.min(v, Math.max(0, clipDur(c) - (c.fadeOut || 0))); },
+    }));
+    sec.append(this.slider({
+      label: 'Fade out', min: 0, max: maxFade, step: 0.05, value: c.fadeOut || 0, unit: 's',
+      onChange: v => { c.fadeOut = Math.min(v, Math.max(0, clipDur(c) - (c.fadeIn || 0))); },
+    }));
+  }
+
+  header(c, kind, customName, badgeClass) {
     const m = mediaById(c.mediaId);
+    const title = customName || (m ? m.name : 'Missing media');
+    const times = [
+      el('div', {}, el('span', { class: 'muted' }, 'Start'), el('span', { class: 'mono' }, fmtTC(c.start, state.project.fps))),
+      el('div', {}, el('span', { class: 'muted' }, 'Length'), el('span', { class: 'mono' }, fmtTC(clipDur(c), state.project.fps))),
+    ];
+    if (!isGraphic(c) && !(m && m.isImage)) {
+      times.push(el('div', {}, el('span', { class: 'muted' }, 'Source in'), el('span', { class: 'mono' }, fmtTC(c.in, state.project.fps))));
+    } else {
+      times.push(el('div', {}, el('span', { class: 'muted' }, 'End'), el('span', { class: 'mono' }, fmtTC(clipEnd(c), state.project.fps))));
+    }
     return [
       el('div', { class: 'insp-title' },
-        el('span', { class: `badge ${c.type}` }, kind + (c.track + 1)),
-        el('span', { class: 'insp-name', title: m ? m.path : '' }, m ? m.name : 'Missing media')),
-      el('div', { class: 'insp-times' },
-        el('div', {}, el('span', { class: 'muted' }, 'Start'), el('span', { class: 'mono' }, fmtTC(c.start, state.project.fps))),
-        el('div', {}, el('span', { class: 'muted' }, 'Length'), el('span', { class: 'mono' }, fmtTC(clipDur(c), state.project.fps))),
-        el('div', {}, el('span', { class: 'muted' }, 'Source in'), el('span', { class: 'mono' }, fmtTC(c.in, state.project.fps)))),
+        el('span', { class: `badge ${badgeClass || c.type}` }, kind + (c.track + 1)),
+        el('span', { class: 'insp-name', title: m ? m.path : title }, title)),
+      el('div', { class: 'insp-times' }, ...times),
     ];
   }
 
@@ -149,8 +235,203 @@ export class Inspector {
       el('button', { onclick: () => fitFill(false), title: 'Whole picture visible' }, 'Fit'),
       el('button', { onclick: () => fitFill(true), title: 'Fill the frame, cropping edges' }, 'Fill'),
       el('button', { onclick: () => { commit(); c.x = 0; c.y = 0; emit('clipprops'); this.render(); } }, 'Center')));
+
+    this.fadeSection(sec, c);
     sec.append(el('p', { class: 'muted small' }, 'Tip: drag the picture in the preview to move it.'));
     sec.append(this.linkRow(c));
+    return sec;
+  }
+
+  textPanel(c) {
+    const sec = el('div', { class: 'insp-section' }, ...this.header(c, 'V', 'Text layer', 'text'));
+
+    // ---- text content
+    sec.append(el('h4', {}, 'Text'));
+    const ta = el('textarea', { id: 'insp-text-input', class: 'insp-textarea', rows: 3, placeholder: 'Type your text…' });
+    ta.value = c.text || '';
+    ta.addEventListener('input', this.live(() => { c.text = ta.value; }));
+    ta.addEventListener('change', () => this.done());
+    ta.addEventListener('blur', () => this.done());
+    sec.append(ta);
+
+    // Visual preset text designs
+    sec.append(el('h4', {}, 'Presets'));
+    sec.append(el('div', { class: 'text-preset-grid' }, TEXT_STYLES.map(st => {
+      const a = st.apply;
+      const sampleStyle = [
+        `font-family:${a.font}`,
+        `font-weight:${a.weight || '700'}`,
+        a.italic ? 'font-style:italic' : '',
+        `color:${a.color || '#ffffff'}`,
+        a.bgEnabled ? `background:${a.bgColor || '#0a0a0c'};padding:2px 8px;border-radius:${Math.min(12, Math.round((a.bgRadius || 8) * 0.5))}px` : '',
+        a.strokeWidth > 0 ? `-webkit-text-stroke:${Math.min(2.2, a.strokeWidth * 0.35)}px ${a.strokeColor || '#000'};paint-order:stroke fill` : '',
+      ].filter(Boolean).join(';');
+      return el('button', {
+        class: 'text-preset-card',
+        style: `background:${(st.preview && st.preview.bg) || '#1b1d24'}`,
+        title: `Apply ${st.name} text style`,
+        onclick: () => {
+          commit();
+          Object.assign(c, a);
+          if (a.color) addRecentColor(a.color);
+          if (a.bgEnabled && a.bgColor) addRecentColor(a.bgColor);
+          emit('clipprops');
+          this.render();
+        },
+      },
+      el('span', { class: 'text-preset-sample', style: sampleStyle }, 'Aa'),
+      el('span', { class: 'text-preset-name' }, st.name));
+    })));
+
+    // ---- typography
+    sec.append(el('h4', {}, 'Typography'));
+    const fontSel = el('select', {}, TEXT_FONTS.map(([val, label]) => el('option', { value: val }, label)));
+    fontSel.value = TEXT_FONTS.some(([v]) => v === c.font) ? c.font : TEXT_FONTS[0][0];
+    fontSel.addEventListener('change', () => { commit(); c.font = fontSel.value; emit('clipprops'); });
+    sec.append(el('div', { class: 'field' }, el('label', {}, 'Font'), fontSel));
+
+    sec.append(this.slider({
+      label: 'Size', min: 16, max: 300, step: 1, value: c.size || 72, unit: 'px',
+      onChange: v => { c.size = Math.round(v); },
+    }));
+
+    const isBold = Number(c.weight || 700) >= 700;
+    const styleRow = el('div', { class: 'style-bar' },
+      el('div', { class: 'icon-seg' },
+        el('button', {
+          class: isBold ? 'active' : '', title: 'Bold',
+          onclick: () => { commit(); c.weight = isBold ? '400' : '700'; emit('clipprops'); this.render(); },
+        }, el('strong', {}, 'B')),
+        el('button', {
+          class: c.italic ? 'active' : '', title: 'Italic',
+          onclick: () => { commit(); c.italic = !c.italic; emit('clipprops'); this.render(); },
+        }, el('em', {}, 'I'))),
+      el('div', { class: 'icon-seg' },
+        ['left', 'center', 'right'].map(al => el('button', {
+          class: (c.align || 'center') === al ? 'active' : '', title: `Align ${al}`,
+          html: ALIGN_ICONS[al],
+          onclick: () => { commit(); c.align = al; emit('clipprops'); this.render(); },
+        }))));
+    sec.append(styleRow);
+
+    sec.append(this.colorField('Color', c.color, v => { c.color = v; }));
+
+    // ---- outline, shadow & background
+    sec.append(el('h4', {}, 'Style'));
+    sec.append(this.slider({
+      label: 'Outline', min: 0, max: 20, step: 1, value: c.strokeWidth || 0, unit: 'px',
+      onChange: v => { c.strokeWidth = Math.round(v); },
+    }));
+    if ((c.strokeWidth || 0) > 0) {
+      sec.append(this.colorField('Outline color', c.strokeColor || '#000000', v => { c.strokeColor = v; }));
+    }
+    sec.append(this.toggleRow('Drop shadow', !!c.shadow, v => { c.shadow = v; }));
+    sec.append(this.toggleRow('Background box', !!c.bgEnabled, v => { c.bgEnabled = v; }));
+    if (c.bgEnabled) {
+      sec.append(this.colorField('Box color', c.bgColor || '#0a0a0c', v => { c.bgColor = v; }));
+      sec.append(this.slider({
+        label: 'Box opacity', min: 0.1, max: 1, step: 0.02, value: c.bgOpacity !== undefined ? c.bgOpacity : 0.78, unit: '%',
+        fmt: v => v * 100, parse: v => v / 100, onChange: v => { c.bgOpacity = v; },
+      }));
+      sec.append(this.slider({
+        label: 'Corner radius', min: 0, max: 60, step: 1, value: c.bgRadius ?? 12, unit: 'px',
+        onChange: v => { c.bgRadius = Math.round(v); },
+      }));
+    }
+
+    // ---- position & rotation
+    sec.append(el('h4', {}, 'Position'));
+    sec.append(el('div', { class: 'grid2' },
+      this.numberField('X', c.x || 0, 'px', v => { c.x = Math.round(v); }),
+      this.numberField('Y', c.y || 0, 'px', v => { c.y = Math.round(v); })));
+    sec.append(this.slider({
+      label: 'Rotation', min: -180, max: 180, step: 1, value: c.rotation || 0, unit: '°',
+      onChange: v => { c.rotation = Math.round(v); },
+    }));
+    sec.append(el('div', { class: 'btn-row' },
+      el('button', { onclick: () => { commit(); c.x = 0; c.y = 0; c.rotation = 0; emit('clipprops'); this.render(); } }, 'Center'),
+      el('button', { onclick: () => { commit(); c.x = 0; c.y = Math.round(state.project.height * 0.36); emit('clipprops'); this.render(); } }, 'Bottom')));
+
+    this.fadeSection(sec, c);
+    sec.append(el('p', { class: 'muted small' }, 'Tip: drag text in the preview to move it, or drag corners to resize.'));
+    return sec;
+  }
+
+  shapePanel(c) {
+    const preset = shapePresetById(c.shape);
+    const sec = el('div', { class: 'insp-section' }, ...this.header(c, 'V', preset.label, 'shape'));
+
+    // ---- shape preset switcher
+    sec.append(el('h4', {}, 'Shape'));
+    sec.append(el('div', { class: 'shape-grid' }, SHAPE_PRESETS.map(p => el('button', {
+      class: 'shape-opt' + (c.shape === p.id ? ' active' : ''),
+      title: p.label,
+      onclick: () => {
+        commit();
+        c.shape = p.id;
+        if (p.id === 'line' && c.h > 40) c.h = 16;
+        else if (p.id !== 'line' && c.h <= 24) c.h = Math.round(p.h * (state.project.height / 1080));
+        emit('clipprops');
+        this.render();
+      },
+    }, el('span', { html: p.icon }), el('span', {}, p.label)))));
+
+    // ---- fill & border
+    sec.append(el('h4', {}, 'Fill & border'));
+    sec.append(this.toggleRow('Fill', c.fillEnabled !== false, v => { c.fillEnabled = v; }));
+    if (c.fillEnabled !== false) {
+      sec.append(this.colorField('Fill color', c.fill || '#b6f53c', v => { c.fill = v; }));
+    }
+    sec.append(this.slider({
+      label: 'Border width', min: 0, max: 32, step: 1, value: c.strokeWidth || 0, unit: 'px',
+      onChange: v => { c.strokeWidth = Math.round(v); },
+    }));
+    if ((c.strokeWidth || 0) > 0) {
+      sec.append(this.colorField('Border color', c.strokeColor || '#f4f5f7', v => { c.strokeColor = v; }));
+    }
+    if (c.shape === 'rect') {
+      sec.append(this.slider({
+        label: 'Corner radius', min: 0, max: Math.round(Math.min(c.w || 200, c.h || 200) / 2), step: 1, value: c.radius || 0, unit: 'px',
+        onChange: v => { c.radius = Math.round(v); },
+      }));
+    }
+
+    // ---- size & position
+    sec.append(el('h4', {}, 'Size & position'));
+    const ratio = (c.w || 200) / Math.max(1, c.h || 200);
+    const lockBtn = el('button', {
+      class: 'icon ratio-lock' + (c.lockRatio ? ' active' : ''),
+      title: c.lockRatio ? 'Aspect ratio locked (R) — click to unlock' : 'Keep aspect ratio (R or Shift+drag)',
+      html: c.lockRatio
+        ? '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
+        : '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.6"/></svg>',
+      onclick: () => { commit(); c.lockRatio = !c.lockRatio; emit('clipprops'); this.render(); },
+    });
+    sec.append(el('div', { class: 'wh-row' },
+      this.numberField('W', c.w || 200, 'px', v => {
+        const nw = Math.round(v);
+        c.w = nw;
+        if (c.lockRatio) c.h = Math.max(4, Math.round(nw / ratio));
+      }, { min: 8, max: 7680 }),
+      lockBtn,
+      this.numberField('H', c.h || 200, 'px', v => {
+        const nh = Math.round(v);
+        c.h = nh;
+        if (c.lockRatio) c.w = Math.max(8, Math.round(nh * ratio));
+      }, { min: 4, max: 4320 })));
+    sec.append(el('div', { class: 'grid2' },
+      this.numberField('X', c.x || 0, 'px', v => { c.x = Math.round(v); }),
+      this.numberField('Y', c.y || 0, 'px', v => { c.y = Math.round(v); })));
+    sec.append(this.slider({
+      label: 'Rotation', min: -180, max: 180, step: 1, value: c.rotation || 0, unit: '°',
+      onChange: v => { c.rotation = Math.round(v); },
+    }));
+    sec.append(el('div', { class: 'btn-row' },
+      el('button', { onclick: () => { commit(); c.x = 0; c.y = 0; c.rotation = 0; emit('clipprops'); this.render(); } }, 'Center'),
+      el('button', { onclick: () => { commit(); c.w = state.project.width; c.h = state.project.height; c.x = 0; c.y = 0; emit('clipprops'); this.render(); } }, 'Full frame')));
+
+    this.fadeSection(sec, c);
+    sec.append(el('p', { class: 'muted small' }, 'Tip: drag edges or corners in the preview to resize the shape.'));
     return sec;
   }
 
@@ -205,8 +486,10 @@ export class Inspector {
     const keys = [
       ['Space', 'Play / pause'], ['← →', 'Previous / next frame'], ['Shift + ← →', '1 second back / forward'],
       ['↑ ↓', 'Previous / next cut'], ['Home / End', 'Start / end'], ['S', 'Split at playhead'],
-      ['V / C', 'Select / razor tool'], ['N', 'Snap on / off'], ['Del', 'Delete selected'],
-      ['Alt + drag', 'Move one side of a linked clip'], ['Ctrl + wheel', 'Zoom timeline'], ['Ctrl + Z / Y', 'Undo / redo'],
+      ['T', 'Add text layer'], ['Shift + drag', 'Keep aspect ratio (resize / crop)'],
+      ['R', 'Toggle shape ratio lock'], ['V / C', 'Select / razor tool'], ['N', 'Snap on / off'],
+      ['Del', 'Delete selected'], ['Alt + drag', 'Move one side of a linked clip'],
+      ['Ctrl + wheel', 'Zoom timeline'], ['Ctrl + Z / Y', 'Undo / redo'],
     ];
     return el('div', { class: 'insp-section' },
       el('h3', {}, 'Project'),
@@ -219,6 +502,12 @@ export class Inspector {
 
   refreshValues() { /* inputs are the source of truth while focused */ }
 }
+
+const ALIGN_ICONS = {
+  left: '<svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h12M3 18h15"/></svg>',
+  center: '<svg viewBox="0 0 24 24"><path d="M3 6h18M6 12h12M4.5 18h15"/></svg>',
+  right: '<svg viewBox="0 0 24 24"><path d="M3 6h18M9 12h12M6 18h15"/></svg>',
+};
 
 const round2 = v => Math.round(v * 100) / 100;
 export { clipEnd };

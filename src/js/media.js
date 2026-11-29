@@ -25,6 +25,11 @@ export async function importPaths(paths) {
 
 /** Thumbnails & waveform, in the background. */
 export async function loadExtras(m) {
+  if (m.isImage) {
+    m.thumbs = [{ t: 0, src: m.url }];
+    emit('media');
+    return;
+  }
   if (m.hasVideo) {
     const count = Math.max(3, Math.min(16, Math.ceil(m.duration / 4)));
     window.api.thumbs(m.path, m.duration, count).then(t => { m.thumbs = t; emit('media'); }).catch(() => {});
@@ -49,10 +54,10 @@ export function addToTimelineEnd(m) {
 export function renderBin(root) {
   root.innerHTML = '';
   if (!state.media.length) {
-    root.append(el('div', { class: 'bin-empty' },
+    root.append(el('div', { class: 'bin-empty', title: 'Double-click to import files' },
       el('div', { class: 'bin-empty-icon', html: '<svg viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>' }),
-      el('div', {}, 'Drop video or audio files here'),
-      el('div', { class: 'muted small' }, 'or click Import')));
+      el('div', {}, 'Drop video, image or audio here'),
+      el('div', { class: 'muted small' }, 'Double-click or click + Import')));
     return;
   }
   for (const m of state.media) {
@@ -76,7 +81,7 @@ export function renderBin(root) {
     el('div', { class: 'bin-meta' },
       el('div', { class: 'bin-name' }, m.name),
       el('div', { class: 'muted small' },
-        m.hasVideo ? `${m.width}×${m.height} · ${Math.round(m.fps * 100) / 100} fps${m.hasAudio ? ' · sound' : ''}` : 'Audio')),
+        m.isImage ? `${m.width}×${m.height} · image` : (m.hasVideo ? `${m.width}×${m.height} · ${Math.round(m.fps * 100) / 100} fps${m.hasAudio ? ' · sound' : ''}` : 'Audio'))),
     el('div', { class: 'bin-actions' },
       el('button', { class: 'icon-btn', title: 'Add to end of timeline', html: PLUS_ICON, onclick: e => { e.stopPropagation(); addToTimelineEnd(m); } }),
       el('button', {

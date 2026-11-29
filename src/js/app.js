@@ -1,7 +1,9 @@
 import {
   state, subscribe, emit, commit, undo, redo, canUndo, canRedo, q, frame, totalDuration, editPoints, clipById,
-  splitAtPlayhead, deleteClips, expandLinks, addTrack, newProject, markClean, resetHistory, MAX_TRACKS,
+  splitAtPlayhead, deleteClips, expandLinks, addTrack, addTextClip, addShapeClip, isGraphic,
+  newProject, markClean, resetHistory, MAX_TRACKS,
 } from './store.js';
+import { SHAPE_PRESETS } from './graphics.js';
 import { Player } from './player.js';
 import { Timeline } from './timeline.js';
 import { Inspector } from './inspector.js';
@@ -39,7 +41,7 @@ subscribe(what => {
   }
   if (['selection', 'clips', 'all', 'project', 'clipprops', 'cropmode', 'tracks'].includes(what)) {
     if (what === 'selection' || what === 'all') {
-      const v = [...state.selection].map(clipById).filter(c => c && c.type === 'video');
+      const v = [...state.selection].map(clipById).filter(c => c && c.type === 'video' && !isGraphic(c));
       if (state.cropMode && v.length !== 1) { state.cropMode = false; }
     }
     inspector.update(what === 'selection' || what === 'all' || what === 'project');
@@ -109,7 +111,7 @@ function serialize() {
     app: 'montage', version: 1,
     project: state.project, tracks: state.tracks, clips: state.clips,
     media: state.media.map(m => ({
-      id: m.id, path: m.path, name: m.name, ext: m.ext, duration: m.duration, hasVideo: m.hasVideo, hasAudio: m.hasAudio,
+      id: m.id, path: m.path, name: m.name, ext: m.ext, duration: m.duration, isImage: !!m.isImage, hasVideo: m.hasVideo, hasAudio: m.hasAudio,
       width: m.width, height: m.height, fps: m.fps, vcodec: m.vcodec, acodec: m.acodec,
       vbitrate: m.vbitrate, abitrate: m.abitrate, sampleRate: m.sampleRate, channels: m.channels, url: m.url,
     })),
@@ -176,13 +178,43 @@ $('btn-undo').onclick = undo;
 $('btn-redo').onclick = redo;
 $('btn-export').onclick = openExportDialog;
 $('btn-import').onclick = doImport;
+$('bin-list').addEventListener('dblclick', e => {
+  if (!e.target.closest('.bin-item') && !e.target.closest('button')) doImport();
+});
 $('btn-play').onclick = () => player.toggle();
 $('btn-start').onclick = () => seek(0);
 $('btn-end').onclick = () => seek(totalDuration());
 $('btn-prev').onclick = () => stepFrames(-1);
 $('btn-next').onclick = () => stepFrames(1);
+function doAddText() {
+  addTextClip(state.playhead);
+  emit('tracks');
+  emit('selection');
+  emit('clips');
+  const ta = document.getElementById('insp-text-input');
+  if (ta) { ta.focus(); ta.select(); }
+}
+function doAddShape(shapeId) {
+  addShapeClip(shapeId, state.playhead);
+  $('shape-menu').hidden = true;
+  emit('tracks');
+  emit('selection');
+  emit('clips');
+}
+
 $('btn-split').onclick = doSplit;
 $('btn-delete').onclick = () => doDelete();
+$('btn-add-text').onclick = doAddText;
+{
+  const menu = $('shape-menu');
+  const btn = $('btn-add-shape');
+  for (const p of SHAPE_PRESETS) {
+    menu.append(el('button', { class: 'shape-menu-item', onclick: () => doAddShape(p.id) },
+      el('span', { html: p.icon }), el('span', {}, p.label)));
+  }
+  btn.onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; };
+  document.addEventListener('click', e => { if (!menu.hidden && !menu.contains(e.target) && e.target !== btn) menu.hidden = true; });
+}
 $('btn-add-video').onclick = () => { if (addTrack('video')) emit('tracks'); };
 $('btn-add-audio').onclick = () => { if (addTrack('audio')) emit('tracks'); };
 $('snap').onchange = () => { state.snap = $('snap').checked; emit('snap'); };
@@ -260,7 +292,8 @@ document.addEventListener('keydown', e => {
     case 'End': e.preventDefault(); seek(totalDuration()); break;
     case 'Delete': case 'Backspace': e.preventDefault(); doDelete(e.altKey); break;
     case 'Escape':
-      if (state.cropMode) { state.cropMode = false; emit('cropmode'); }
+      if (!$('shape-menu').hidden) { $('shape-menu').hidden = true; }
+      else if (state.cropMode) { state.cropMode = false; emit('cropmode'); }
       else { state.selection.clear(); emit('selection'); }
       break;
     case '+': case '=': timeline.setZoom(timeline.zoom * 1.5); break;
@@ -268,6 +301,14 @@ document.addEventListener('keydown', e => {
     case '\\': timeline.zoomToFit(); break;
     default:
       if (k === 's') doSplit();
+      else if (k === 't') doAddText();
+      else if (k === 'r') {
+        const sh = [...state.selection].map(clipById).find(c => c && c.kind === 'shape');
+        if (sh) {
+          commit(); sh.lockRatio = !sh.lockRatio; emit('clipprops');
+          toast(sh.lockRatio ? 'Aspect ratio locked' : 'Aspect ratio unlocked', 'info', 1400);
+        }
+      }
       else if (k === 'v') setTool('select');
       else if (k === 'c' || k === 'b') setTool('razor');
       else if (k === 'n') toggleSnap();
@@ -348,7 +389,32 @@ function openUpdateModal() {
     el('div', { class: 'modal-foot' }, relBtn, el('span', { class: 'spacer' }), laterBtn, dlBtn));
   root.append(el('div', { class: 'modal-backdrop', onclick: e => { if (e.target === e.currentTarget) close(); } }, modal));
 }
-$('btn-update').onclick = openUpdateModal;
+async function manualCheckUpdate() {
+  if (availableUpdate) { openUpdateModal(); return; }
+  const btn = $('btn-check-update');
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Checking…';
+  try {
+    const res = await window.api.checkUpdate();
+    if (res && res.status === 'available' && res.update) {
+      showUpdateBadge(res.update);
+      openUpdateModal();
+    } else if (res && res.status === 'up-to-date') {
+      toast(`Montage v${res.current} is up to date.`, 'info', 2600);
+    } else {
+      toast('Could not check for updates right now.', 'error', 3000);
+    }
+  } catch {
+    toast('Could not check for updates right now.', 'error', 3000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+}
+$('btn-update').onclick = manualCheckUpdate;
+$('btn-check-update').onclick = manualCheckUpdate;
+window.api.getVersion().then(v => { $('btn-check-update').textContent = `v${v} · Check updates`; }).catch(() => {});
 $('update-banner-notes').onclick = openUpdateModal;
 $('update-banner-dl').onclick = () => { if (availableUpdate) window.api.openExternal(availableUpdate.url); };
 $('update-banner-close').onclick = () => {
