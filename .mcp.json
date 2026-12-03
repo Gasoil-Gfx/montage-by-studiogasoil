@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "montage": {
+      "command": "node",
+      "args": [
+        "mcp/server.js"
+      ]
+    }
+  }
+}

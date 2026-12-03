@@ -1,6 +1,6 @@
 import {
   state, subscribe, emit, commit, undo, redo, canUndo, canRedo, q, frame, totalDuration, editPoints, clipById,
-  splitAtPlayhead, deleteClips, expandLinks, addTrack, addTextClip, addShapeClip, isGraphic,
+  splitAtPlayhead, deleteClips, expandLinks, addTrack, addTextClip, addShapeClip, isGraphic, hasMotion,
   newProject, markClean, resetHistory, MAX_TRACKS,
 } from './store.js';
 import { SHAPE_PRESETS } from './graphics.js';
@@ -9,6 +9,7 @@ import { Timeline } from './timeline.js';
 import { Inspector } from './inspector.js';
 import { importPaths, importDialog, renderBin, loadExtras, cleanErr } from './media.js';
 import { openExportDialog } from './exporter.js';
+import { installAutomation } from './automation.js';
 import { el, fmtTC, toast, clamp } from './util.js';
 
 const $ = id => document.getElementById(id);
@@ -45,6 +46,9 @@ subscribe(what => {
       if (state.cropMode && v.length !== 1) { state.cropMode = false; }
     }
     inspector.update(what === 'selection' || what === 'all' || what === 'project');
+  } else if ((what === 'seek' || (what === 'playhead' && !player.playing)) &&
+    [...state.selection].some(id => hasMotion(clipById(id)))) {
+    inspector.update(); // animated values change with the playhead
   }
   if (['media', 'clips', 'all'].includes(what)) renderBin($('bin-list'));
   updateChrome();
@@ -135,8 +139,12 @@ async function open() {
   let r;
   try { r = await window.api.openProject(); } catch (err) { toast('Could not open: ' + cleanErr(err), 'error'); return; }
   if (!r) return;
+  try { await loadProject(r); } catch (err) { toast(cleanErr(err), 'error'); }
+}
+/** Replace the current project with `r.data` (a parsed .montage file). Returns the number of missing media files. */
+async function loadProject(r) {
   const d = r.data;
-  if (!d || d.app !== 'montage') { toast('That is not a Montage project.', 'error'); return; }
+  if (!d || d.app !== 'montage') throw new Error('That is not a Montage project.');
   if (player.playing) player.pause();
   newProject();
   state.project = d.project;
@@ -162,6 +170,7 @@ async function open() {
   markClean();
   emit('all');
   timeline.zoomToFit();
+  return missing;
 }
 function doNew() {
   if (!confirmDiscard()) return;
@@ -423,6 +432,9 @@ $('update-banner-close').onclick = () => {
 };
 window.api.onUpdate(showUpdateBadge);
 window.api.getUpdate().then(showUpdateBadge).catch(() => {});
+
+// Local automation (MCP) bridge — inert unless Montage was started with --automation.
+installAutomation({ player, timeline, serialize, loadProject, seek });
 
 window.api.setDirty(false);
 emit('all');

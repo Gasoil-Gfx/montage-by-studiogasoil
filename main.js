@@ -3,16 +3,34 @@ const fs = require('fs');
 const https = require('https');
 const path = require('path');
 const ff = require('./electron/ffmpeg');
+const { createAutomation, wantsAutomation } = require('./electron/automation');
 
 const REPO_SLUG = 'Gasoil-Gfx/montage-by-studiogasoil';
 
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 app.commandLine.appendSwitch('disable-http-cache');
 
-if (!app.requestSingleInstanceLock()) {
+const automation = createAutomation({
+  app, ff,
+  getWindow: () => win,
+  quit: discard => {
+    if (dirty && !discard) throw new Error('The project has unsaved changes. Save it first, or pass discard_changes: true.');
+    dirty = false; // skip the close confirmation
+    setTimeout(() => app.quit(), 100);
+    return { quitting: true };
+  },
+});
+
+function enableAutomation() {
+  return automation.enable().catch(err => console.error('Montage automation could not start:', err));
+}
+
+if (!app.requestSingleInstanceLock({ automation: wantsAutomation() })) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_e, argv, _cwd, additionalData) => {
+    // A second launch with --automation (e.g. from the MCP server) turns automation on in this instance.
+    if (wantsAutomation(argv, additionalData)) enableAutomation();
     if (!win) return;
     if (win.isMinimized()) win.restore();
     win.focus();
@@ -101,6 +119,7 @@ function createWindow() {
     },
   });
   Menu.setApplicationMenu(null);
+  automation.attachWindow(win);
   win.loadFile(path.join(__dirname, 'src', 'index.html'));
   win.once('ready-to-show', () => win.show());
 
@@ -126,11 +145,13 @@ function createWindow() {
 
 app.whenReady().then(() => {
   if (!app.hasSingleInstanceLock()) return;
+  if (wantsAutomation()) enableAutomation();
   createWindow();
   setTimeout(checkForUpdates, 2500);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('will-quit', () => automation.disable());
 
 // ---------- IPC ----------
 
@@ -166,6 +187,12 @@ ipcMain.handle('project:save', async (_e, data, filePath) => {
   return filePath;
 });
 
+// Read a project by path without a dialog (used by automation).
+ipcMain.handle('project:read', (_e, filePath) => {
+  if (typeof filePath !== 'string' || !/\.montage$/i.test(filePath)) throw new Error('Not a .montage project file');
+  return { filePath, data: JSON.parse(fs.readFileSync(filePath, 'utf8')) };
+});
+
 ipcMain.handle('project:open', async () => {
   const r = await dialog.showOpenDialog(win, {
     title: 'Open project',
@@ -186,8 +213,10 @@ ipcMain.handle('export:choosePath', async (_e, defaultName, ext, label) => {
   return r.canceled ? null : r.filePath;
 });
 
-ipcMain.handle('export:start', (e, plan, outPath) =>
-  ff.runExport(plan, outPath, p => { if (!e.sender.isDestroyed()) e.sender.send('export:progress', p); }));
+ipcMain.handle('export:start', (e, plan, outPath) => {
+  if (ff.isExporting()) return { ok: false, error: 'Another export is already running.' };
+  return ff.runExport(plan, outPath, p => { if (!e.sender.isDestroyed()) e.sender.send('export:progress', p); });
+});
 ipcMain.handle('export:cancel', () => ff.cancelExport());
 ipcMain.handle('shell:showItem', (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle('app:getUpdate', () => pendingUpdate);

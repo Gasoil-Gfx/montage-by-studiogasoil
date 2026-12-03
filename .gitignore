@@ -1,9 +1,14 @@
 node_modules/
 dist/
+tutorial/
+tmp/
 .DS_Store
 Thumbs.db
 *.log
+*.tmp
 *.montage
 .env
 .env.*
 .vscode/
+.claude/
+.gemini/

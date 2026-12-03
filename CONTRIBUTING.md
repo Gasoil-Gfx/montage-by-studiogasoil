@@ -31,6 +31,9 @@ Press `F12` (or `Ctrl+Shift+I` / `Cmd+Option+I`) inside the app window to open D
 - `src/js/inspector.js` — Clip and project properties panel
 - `src/js/media.js` — Media bin and file import
 - `src/js/exporter.js` — Export dialog, stream-copy eligibility checks, and match-source planner
+- `src/js/automation.js` — Commands for the automation bridge (used by the MCP server); each edit is one undo step
+- `electron/automation.js` — Opt-in localhost automation endpoint (token-protected), started with `--automation`
+- `mcp/` — Zero-dependency MCP server that lets Claude drive Montage; see `mcp/README.md`
 
 ## How to Submit a Pull Request
 
@@ -41,7 +44,10 @@ Press `F12` (or `Ctrl+Shift+I` / `Cmd+Option+I`) inside the app window to open D
    node --check main.js
    node --check preload.js
    node --check electron/ffmpeg.js
+   npm test            # MCP protocol tests
+   npm run mcp:test    # optional: full end-to-end run through the MCP server (close Montage first)
    ```
+   If you add or change an editing feature, consider exposing it in `src/js/automation.js` and `mcp/lib/tools.js` too.
 4. Open a Pull Request describing what changed and why.
 
 ## Reporting Bugs & Suggesting Features

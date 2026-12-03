@@ -54,6 +54,10 @@ export function redo() { if (redoStack.length) { undoStack.push(snapshot()); res
 export const canUndo = () => undoStack.length > 0;
 export const canRedo = () => redoStack.length > 0;
 export function resetHistory() { undoStack.length = 0; redoStack.length = 0; }
+/** Number of recorded undo steps (lets automation fold several commits into one step). */
+export const undoDepth = () => undoStack.length;
+/** Drop undo steps recorded after `depth`. */
+export function rewindHistory(depth) { if (undoStack.length > depth) undoStack.length = depth; }
 
 // ---------- helpers ----------
 export const fps = () => state.project.fps;
@@ -75,7 +79,37 @@ export function clipAlpha(c, t) {
   let a = c.opacity !== undefined ? c.opacity : 1;
   if (c.fadeIn > 0 && local < c.fadeIn) a *= clamp(local / c.fadeIn, 0, 1);
   if (c.fadeOut > 0 && local > dur - c.fadeOut) a *= clamp((dur - local) / c.fadeOut, 0, 1);
+  const xf = activeXfade(c);
+  if (xf > 0 && local < xf) a *= clamp(local / xf, 0, 1);
   return clamp(a, 0, 1);
+}
+
+// ---- crossfade transitions -------------------------------------------------------------------------------
+// A video clip's `xfade` (seconds) blends it in over the clip that ends exactly where it starts on the same
+// track. The outgoing clip keeps playing past its out point for those seconds (or holds its last frame when the
+// source runs out) underneath, while the incoming clip fades in on top. Timeline length and cut points don't move.
+const xfEps = () => 0.5 / (state.project.fps || 30); // adjacent = within half a frame
+export const XFADE_MAX = 5;
+export function prevAdjacent(c) {
+  if (!c || isGraphic(c) || c.type !== 'video') return null;
+  return state.clips.find(p => p !== c && p.type === 'video' && p.track === c.track && !isGraphic(p) &&
+    Math.abs(clipEnd(p) - c.start) < xfEps()) || null;
+}
+/** Crossfade length that actually applies to this clip (0 when there's nothing adjacent to blend from). */
+export function activeXfade(c) {
+  if (!c || !(c.xfade > 0) || isGraphic(c) || c.type !== 'video') return 0;
+  return prevAdjacent(c) ? Math.min(c.xfade, clipDur(c)) : 0;
+}
+/** If time t on a video track falls inside a crossfade, the outgoing clip and the source time to show for it. */
+export function xfadeTail(track, t) {
+  const b = clipAt('video', track, t);
+  const xf = activeXfade(b);
+  if (!(xf > 0) || t - b.start >= xf) return null;
+  const a = prevAdjacent(b);
+  const m = mediaById(a.mediaId);
+  let srcT = a.out + (t - b.start);
+  if (m && !m.isImage && m.duration) srcT = Math.min(srcT, Math.max(a.in, m.duration - 0.05));
+  return { clip: a, incoming: b, srcT, p: (t - b.start) / xf };
 }
 export const totalDuration = () => state.clips.reduce((m, c) => Math.max(m, clipEnd(c)), 0);
 export const clipsOn = (type, track) => state.clips.filter(c => c.type === type && c.track === track);
@@ -111,14 +145,66 @@ export function selectedClips(type) {
   return [...state.selection].map(clipById).filter(c => c && (!type || c.type === type));
 }
 
+// ---------- motion: animated zoom / pan ----------
+// c.motion = [{ t, scale, x, y, ease }] sorted by t. `t` is SOURCE time (seconds into the media file), so
+// trims and splits keep the animation glued to the footage. `ease` shapes the move from this key to the next.
+// Must stay in sync with motionExpr() in electron/ffmpeg.js.
+export const EASINGS = ['ease-in-out', 'linear', 'ease-in', 'ease-out'];
+export function easeValue(u, kind) {
+  u = clamp(u, 0, 1);
+  switch (kind) {
+    case 'linear': return u;
+    case 'ease-in': return u * u * u;
+    case 'ease-out': return 1 - Math.pow(1 - u, 3);
+    default: return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(2 - 2 * u, 3) / 2;
+  }
+}
+export const hasMotion = c => !!(c && Array.isArray(c.motion) && c.motion.length);
+/** Source time shown at timeline time t (defaults to the playhead). */
+export const sourceTimeAt = (c, t = state.playhead) => c.in + (t - c.start);
+/** Scale / x / y of a media clip at a source time. */
+export function transformAt(c, srcT) {
+  if (!hasMotion(c)) return { scale: c.scale, x: c.x, y: c.y };
+  const k = c.motion;
+  if (srcT <= k[0].t) return { scale: k[0].scale, x: k[0].x, y: k[0].y };
+  for (let i = 0; i < k.length - 1; i++) {
+    const a = k[i], b = k[i + 1];
+    if (srcT < b.t) {
+      const e = easeValue((srcT - a.t) / Math.max(1e-6, b.t - a.t), a.ease);
+      return { scale: a.scale + (b.scale - a.scale) * e, x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e };
+    }
+  }
+  const z = k[k.length - 1];
+  return { scale: z.scale, x: z.x, y: z.y };
+}
+/** Add or replace the keyframe at source time t (within half a frame). */
+export function upsertKey(c, t, vals) {
+  const keys = hasMotion(c) ? c.motion.slice() : [];
+  const tol = 0.5 / state.project.fps;
+  const i = keys.findIndex(k => Math.abs(k.t - t) <= tol);
+  const prev = i >= 0 ? keys[i] : null;
+  const key = { t: prev ? prev.t : Math.round(t * 1000) / 1000, scale: vals.scale, x: Math.round(vals.x), y: Math.round(vals.y), ease: vals.ease || (prev && prev.ease) || 'ease-in-out' };
+  if (i >= 0) keys[i] = key; else keys.push(key);
+  keys.sort((a, b) => a.t - b.t);
+  c.motion = keys;
+  return key;
+}
+/** Change scale/x/y. Clips with an animation get a keyframe at the playhead instead (auto-key). */
+export function setTransform(c, patch) {
+  if (!hasMotion(c)) { Object.assign(c, patch); return; }
+  const t = sourceTimeAt(c);
+  upsertKey(c, t, { ...transformAt(c, t), ...patch });
+}
+
 // Must stay in sync with geometry() in electron/ffmpeg.js.
-export function clipGeometry(c, srcW, srcH) {
+export function clipGeometry(c, srcW, srcH, t = state.playhead) {
   const P = state.project, cr = c.crop;
+  const tr = transformAt(c, sourceTimeAt(c, t));
   const sx = cr.l * srcW, sy = cr.t * srcH;
   const sw = srcW * (1 - cr.l - cr.r), sh = srcH * (1 - cr.t - cr.b);
-  const s = Math.min(P.width / sw, P.height / sh) * c.scale;
+  const s = Math.min(P.width / sw, P.height / sh) * tr.scale;
   const dw = sw * s, dh = sh * s;
-  return { sx, sy, sw, sh, dx: (P.width - dw) / 2 + c.x, dy: (P.height - dh) / 2 + c.y, dw, dh };
+  return { sx, sy, sw, sh, dx: (P.width - dw) / 2 + tr.x, dy: (P.height - dh) / 2 + tr.y, dw, dh };
 }
 
 // ---------- editing operations (callers commit() first) ----------
@@ -148,11 +234,12 @@ export function pickVideoTrackForOverlay(start, dur) {
   return state.tracks.video.length - 1;
 }
 
-export function addTextClip(start = state.playhead) {
-  const dur = 5;
+/** `opts.dur` (seconds) and `opts.track` (existing video track index) are optional. */
+export function addTextClip(start = state.playhead, opts = {}) {
+  const dur = opts.dur > 0 ? opts.dur : 5;
   const s = q(Math.max(0, start));
   commit();
-  const track = pickVideoTrackForOverlay(s, dur);
+  const track = Number.isInteger(opts.track) ? opts.track : pickVideoTrackForOverlay(s, dur);
   const c = {
     id: uid(), mediaId: null, type: 'video', kind: 'text', track, start: s, in: 0, out: dur, linkId: null,
     x: 0, y: 0, rotation: 0, opacity: 1, fadeIn: 0, fadeOut: 0,
@@ -179,13 +266,13 @@ export function addTextClip(start = state.playhead) {
   return c;
 }
 
-export function addShapeClip(shapeId = 'rect', start = state.playhead) {
+export function addShapeClip(shapeId = 'rect', start = state.playhead, opts = {}) {
   const preset = shapePresetById(shapeId);
-  const dur = 5;
+  const dur = opts.dur > 0 ? opts.dur : 5;
   const s = q(Math.max(0, start));
   const scaleRef = state.project.height / 1080;
   commit();
-  const track = pickVideoTrackForOverlay(s, dur);
+  const track = Number.isInteger(opts.track) ? opts.track : pickVideoTrackForOverlay(s, dur);
   const c = {
     id: uid(), mediaId: null, type: 'video', kind: 'shape', track, start: s, in: 0, out: dur, linkId: null,
     x: 0, y: 0,
@@ -225,6 +312,7 @@ export function carve(type, track, s, e, exclude = new Set()) {
         c.out = c.in + (s - cs);
       }
       if (right.fadeIn !== undefined) right.fadeIn = 0;
+      delete right.xfade;
       if (c.fadeOut !== undefined) c.fadeOut = 0;
       state.clips.push(right);
     } else if (cs < s) {
@@ -252,8 +340,11 @@ export function pickAudioTrack(prefer, start, dur) {
   return f !== undefined ? f : prefer;
 }
 
-/** Add a media item; video goes to a video track, its sound to the matching audio track. */
-export function addMediaClips(media, preferType, track, start) {
+/**
+ * Add a media item; video goes to a video track, its sound to the matching audio track.
+ * `range` ({ in, out } in source seconds) optionally places only part of the media.
+ */
+export function addMediaClips(media, preferType, track, start, range = null) {
   const created = [];
   if (!state.clips.length && media.hasVideo && !state.project.userSet) {
     state.project.width = Math.max(2, Math.round(media.width / 2) * 2);
@@ -264,11 +355,13 @@ export function addMediaClips(media, preferType, track, start) {
   start = q(Math.max(0, start));
   let vTrack = preferType === 'video' ? track : 0;
   let aTrack = preferType === 'audio' ? track : Math.min(track, state.tracks.audio.length - 1);
-  if (preferType === 'video' && media.hasAudio) aTrack = pickAudioTrack(aTrack, start, media.duration);
+  const dur = range ? range.out - range.in : media.duration;
+  if (preferType === 'video' && media.hasAudio) aTrack = pickAudioTrack(aTrack, start, dur);
   if (media.hasVideo && preferType === 'video') created.push(newClip(media, 'video', vTrack, start));
   else if (media.hasVideo && preferType === 'audio' && !media.hasAudio) created.push(newClip(media, 'video', 0, start));
   if (media.hasAudio) created.push(newClip(media, 'audio', aTrack, start));
   if (created.length === 2) { const l = uid(); created.forEach(c => (c.linkId = l)); }
+  if (range) for (const c of created) { c.in = range.in; c.out = range.out; }
   state.clips.push(...created);
   carveFor(created);
   return created;
@@ -295,6 +388,7 @@ export function splitClipGroup(c, t, solo = false) {
       g.out = right.in;
     }
     if (g.fadeOut !== undefined) { right.fadeIn = 0; g.fadeOut = 0; }
+    delete right.xfade;
     rights.push(right);
   }
   if (rights.length > 1) rights.forEach(r => (r.linkId = newLink));

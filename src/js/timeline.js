@@ -1,6 +1,6 @@
 import {
   state, emit, commit, pushUndo, snapshot, q, frame, clipEnd, clipDur, mediaById, clipById, totalDuration,
-  linkedOf, expandLinks, carveFor, splitClipGroup, addMediaClips, removeTrack, pickAudioTrack, isGraphic, isStill, MAX_TRACKS, EPS,
+  linkedOf, expandLinks, carveFor, splitClipGroup, addMediaClips, removeTrack, pickAudioTrack, isGraphic, isStill, MAX_TRACKS, EPS, activeXfade,
 } from './store.js';
 import { shapePresetById } from './graphics.js';
 import { clamp, el, fmtTC } from './util.js';
@@ -392,6 +392,20 @@ export class Timeline {
       }
     }
 
+    // crossfade into this clip: a lime bow-tie over the blend
+    const xf = isV && !isTxt && !isShp ? activeXfade(c) : 0;
+    if (xf > 0) {
+      const fw = Math.min(w, xf * this.zoom);
+      ctx.fillStyle = 'rgba(182,245,60,0.22)';
+      ctx.fillRect(x, y, fw, h);
+      ctx.strokeStyle = 'rgba(182,245,60,0.9)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, y + 1); ctx.lineTo(x + fw, y + h - 1);
+      ctx.moveTo(x, y + h - 1); ctx.lineTo(x + fw, y + 1);
+      ctx.stroke();
+    }
+
     // label strip
     ctx.fillStyle = 'rgba(0,0,0,0.35)';
     ctx.fillRect(x, y, w, labelH);
@@ -403,6 +417,7 @@ export class Timeline {
     if (isV && !isTxt && !isShp && c.crop && (c.crop.l || c.crop.t || c.crop.r || c.crop.b)) tags.push('crop');
     if (isV && !isTxt && !isShp && (c.scale !== 1 || c.x || c.y)) tags.push('xform');
     if (isV && c.opacity !== undefined && c.opacity < 0.999) tags.push(Math.round(c.opacity * 100) + '%');
+    if (xf > 0) tags.push('crossfade');
     if (c.fadeIn > 0 || c.fadeOut > 0) tags.push('fade');
     if (!isV && c.volume !== 1) tags.push(Math.round(c.volume * 100) + '%');
     if (tags.length) label = `[${tags.join(' ')}] ${label}`;

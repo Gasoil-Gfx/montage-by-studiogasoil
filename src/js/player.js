@@ -1,6 +1,6 @@
 import {
   state, emit, commit, clipAt, nextClipAfter, mediaById, clipGeometry, totalDuration, q, selectedClips, clampScale,
-  isGraphic, clipAlpha,
+  isGraphic, clipAlpha, hasMotion, transformAt, sourceTimeAt, setTransform, xfadeTail, activeXfade, prevAdjacent,
 } from './store.js';
 import { drawGraphic, measureGraphicBox } from './graphics.js';
 import { clamp, setStatus, toast } from './util.js';
@@ -50,7 +50,7 @@ export class Player {
   }
 
   // ---------- media elements ----------
-  key(c) { return `${c.type}${c.track}:${c.mediaId}`; }
+  key(c, suffix = '') { return `${c.type}${c.track}:${c.mediaId}${suffix}`; }
 
   imgFor(m) {
     if (!m || m.missing) return null;
@@ -64,12 +64,12 @@ export class Player {
     return img;
   }
 
-  elFor(c) {
+  elFor(c, suffix = '') {
     if (isGraphic(c)) return null;
     const m = mediaById(c.mediaId);
     if (!m || m.missing || m.isImage) return null;
     const src = m.previewUrl || m.url;
-    const k = this.key(c);
+    const k = this.key(c, suffix);
     let e = this.els.get(k);
     if (e && e.dataset.src !== src) { e.src = src; e.dataset.src = src; }
     if (!e) {
@@ -115,6 +115,25 @@ export class Player {
     }
   }
 
+  /** Element suffix for the outgoing clip of a crossfade: its own element unless it shares media with the incoming one. */
+  tailSuffix(x) { return x.clip.mediaId === x.incoming.mediaId ? ':xf' : ''; }
+
+  driveEl(e, target) {
+    if (this.playing) {
+      if (e.paused) {
+        if (Math.abs(e.currentTime - target) > 0.04) e.currentTime = target;
+        e.play().catch(() => {});
+      } else {
+        const drift = e.currentTime - target;
+        if (Math.abs(drift) > 0.3) { e.currentTime = target; e.playbackRate = 1; }
+        else e.playbackRate = clamp(1 - drift * 2, 0.9, 1.1);
+      }
+    } else {
+      if (!e.paused) e.pause();
+      if (Math.abs(e.currentTime - target) > 0.25 / state.project.fps) e.currentTime = target;
+    }
+  }
+
   // ---------- sync & playback ----------
   sync(t) {
     const active = new Set();
@@ -149,11 +168,27 @@ export class Player {
             }
           }
         }
+        // Crossfade: keep the outgoing clip running underneath the incoming one.
+        if (type === 'video') {
+          const x = xfadeTail(idx, t);
+          if (x) {
+            const xe = this.elFor(x.clip, this.tailSuffix(x));
+            if (xe) { active.add(xe); this.driveEl(xe, x.srcT); }
+          }
+        }
         // Pre-roll the next clip so cuts are smooth.
         const n = nextClipAfter(type, idx, t);
         if (n && !isGraphic(n) && n.start - t < 1.0) {
           const ne = this.elFor(n);
           if (ne && !active.has(ne) && ne.paused && Math.abs(ne.currentTime - n.in) > 0.05) ne.currentTime = n.in;
+          // A same-media crossfade needs a second element parked where the outgoing clip ends.
+          if (type === 'video' && activeXfade(n) > 0) {
+            const a = prevAdjacent(n);
+            if (a && a.mediaId === n.mediaId) {
+              const xe = this.elFor(a, ':xf');
+              if (xe && !active.has(xe) && xe.paused && Math.abs(xe.currentTime - a.out) > 0.05) xe.currentTime = a.out;
+            }
+          }
         }
       });
     }
@@ -219,43 +254,98 @@ export class Player {
 
   draw() {
     const ctx = this.ctx, W = this.canvas.width, H = this.canvas.height;
+    const cc = this.cropClip();
+    if (cc) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, W, H);
+      this.drawCropSource(cc);
+    } else {
+      this.composite(ctx, W, H);
+    }
+    this.drawOverlay();
+  }
+
+  /** Draw the composited program frame at the playhead into any W×H context (preview or offscreen snapshot). */
+  composite(ctx, W, H) {
     const k = W / state.project.width;
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, W, H);
-    const cc = this.cropClip();
-    if (cc) {
-      this.drawCropSource(cc);
-    } else {
-      state.tracks.video.forEach((tr, idx) => {
-        if (tr.hidden) return;
-        const c = clipAt('video', idx, state.playhead);
-        if (!c) return;
-        const alpha = clipAlpha(c, state.playhead);
-        if (alpha <= 0.001) return;
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        if (isGraphic(c)) {
-          drawGraphic(ctx, c, state.project.width, state.project.height, k);
+    state.tracks.video.forEach((tr, idx) => {
+      if (tr.hidden) return;
+      const c = clipAt('video', idx, state.playhead);
+      if (!c) return;
+      const x = xfadeTail(idx, state.playhead);
+      if (x) {
+        const xe = this.els.get(this.key(x.clip, this.tailSuffix(x)));
+        if (xe && xe.readyState >= 2 && xe.videoWidth) {
+          const g = clipGeometry(x.clip, xe.videoWidth, xe.videoHeight, x.clip.start + (x.srcT - x.clip.in));
+          ctx.save();
+          ctx.globalAlpha = x.clip.opacity !== undefined ? x.clip.opacity : 1;
+          ctx.drawImage(xe, g.sx, g.sy, g.sw, g.sh, g.dx * k, g.dy * k, g.dw * k, g.dh * k);
+          ctx.restore();
+        }
+      }
+      const alpha = clipAlpha(c, state.playhead);
+      if (alpha <= 0.001) return;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (isGraphic(c)) {
+        drawGraphic(ctx, c, state.project.width, state.project.height, k);
+      } else {
+        const m = mediaById(c.mediaId);
+        if (m && m.isImage) {
+          const img = this.imgFor(m);
+          if (img && img.complete && img.naturalWidth) {
+            const g = clipGeometry(c, img.naturalWidth, img.naturalHeight);
+            ctx.drawImage(img, g.sx, g.sy, g.sw, g.sh, g.dx * k, g.dy * k, g.dw * k, g.dh * k);
+          }
         } else {
-          const m = mediaById(c.mediaId);
-          if (m && m.isImage) {
-            const img = this.imgFor(m);
-            if (img && img.complete && img.naturalWidth) {
-              const g = clipGeometry(c, img.naturalWidth, img.naturalHeight);
-              ctx.drawImage(img, g.sx, g.sy, g.sw, g.sh, g.dx * k, g.dy * k, g.dw * k, g.dh * k);
-            }
-          } else {
-            const e = this.els.get(this.key(c));
-            if (e && e.readyState >= 2 && e.videoWidth) {
-              const g = clipGeometry(c, e.videoWidth, e.videoHeight);
-              ctx.drawImage(e, g.sx, g.sy, g.sw, g.sh, g.dx * k, g.dy * k, g.dw * k, g.dh * k);
-            }
+          const e = this.els.get(this.key(c));
+          if (e && e.readyState >= 2 && e.videoWidth) {
+            const g = clipGeometry(c, e.videoWidth, e.videoHeight);
+            ctx.drawImage(e, g.sx, g.sy, g.sw, g.sh, g.dx * k, g.dy * k, g.dw * k, g.dh * k);
           }
         }
-        ctx.restore();
+      }
+      ctx.restore();
+    });
+  }
+
+  /**
+   * Resolve once every visible layer at the playhead has a decoded frame (or the timeout passes).
+   * Returns the names of layers that still were not ready.
+   */
+  async waitForFrame(timeoutMs = 8000) {
+    const deadline = performance.now() + timeoutMs;
+    const t = state.playhead;
+    for (;;) {
+      this.sync(t);
+      const notReady = [];
+      state.tracks.video.forEach((tr, idx) => {
+        if (tr.hidden) return;
+        const c = clipAt('video', idx, t);
+        if (!c || isGraphic(c)) return;
+        const x = xfadeTail(idx, t);
+        if (x) {
+          const xe = this.els.get(this.key(x.clip, this.tailSuffix(x)));
+          if (!xe || xe.seeking || xe.readyState < 2 || !xe.videoWidth ||
+              Math.abs(xe.currentTime - x.srcT) > 0.5 / state.project.fps + 1e-3) notReady.push('crossfade');
+        }
+        const m = mediaById(c.mediaId);
+        if (!m || m.missing) { notReady.push(`${m ? m.name : 'media'} (missing)`); return; }
+        if (m.isImage) {
+          const img = this.imgFor(m);
+          if (!img || !img.complete || !img.naturalWidth) notReady.push(m.name);
+          return;
+        }
+        const e = this.els.get(this.key(c));
+        const target = c.in + (t - c.start);
+        if (!e || m.proxying || e.seeking || e.readyState < 2 || !e.videoWidth ||
+            Math.abs(e.currentTime - target) > 0.5 / state.project.fps + 1e-3) notReady.push(m.name);
       });
+      if (!notReady.length || performance.now() > deadline) return notReady;
+      await new Promise(r => setTimeout(r, 40));
     }
-    this.drawOverlay();
   }
 
   /** Source frame layout while editing a crop: the whole uncropped frame, fitted. */
@@ -444,7 +534,8 @@ export class Player {
     }
 
     if (p.x < g.x || p.x > g.x + g.w || p.y < g.y || p.y > g.y + g.h) return;
-    this.drag = { mode: 'move', clip: c, p0: p, x0: c.x, y0: c.y, k: g.k, committed: false };
+    const tr = !isGraphic(c) && hasMotion(c) ? transformAt(c, sourceTimeAt(c)) : c;
+    this.drag = { mode: 'move', clip: c, p0: p, x0: tr.x, y0: tr.y, k: g.k, committed: false };
     this.overlay.setPointerCapture(e.pointerId);
   }
 
@@ -462,7 +553,8 @@ export class Player {
         if (d.snapped.x) x = 0;
         if (d.snapped.y) y = 0;
       }
-      d.clip.x = Math.round(x); d.clip.y = Math.round(y);
+      if (isGraphic(d.clip)) { d.clip.x = Math.round(x); d.clip.y = Math.round(y); }
+      else setTransform(d.clip, { x: Math.round(x), y: Math.round(y) }); // keys the animation if the clip has one
     } else if (d.mode === 'resize-shape') {
       const dx = (p.x - d.p0.x) / d.k, dy = (p.y - d.p0.y) / d.k;
       const h = d.handle;

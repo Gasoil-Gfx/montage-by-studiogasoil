@@ -170,6 +170,29 @@ function geometry(c, P) {
   };
 }
 
+// ---------- motion (animated zoom / pan) ----------
+// Mirrors easeValue()/transformAt() in src/js/store.js as an FFmpeg expression of source time T.
+function easeExpr(u, kind) {
+  switch (kind) {
+    case 'linear': return `(${u})`;
+    case 'ease-in': return `pow(${u},3)`;
+    case 'ease-out': return `(1-pow(1-(${u}),3))`;
+    default: return `if(lt(${u},0.5),4*pow(${u},3),1-pow(2-2*(${u}),3)/2)`;
+  }
+}
+function motionExpr(keys, prop, T) {
+  const v = k => n3(k[prop]);
+  let expr = v(keys[keys.length - 1]);
+  for (let i = keys.length - 2; i >= 0; i--) {
+    const a = keys[i], b = keys[i + 1];
+    const span = Math.max(1e-6, b.t - a.t);
+    const u = `((${T})-${n3(a.t)})/${n3(span)}`;
+    const seg = `${v(a)}+(${n3(b[prop] - a[prop])})*${easeExpr(u, a.ease)}`;
+    expr = `if(lt(${T},${n3(b.t)}),${seg},${expr})`;
+  }
+  return `if(lt(${T},${n3(keys[0].t)}),${v(keys[0])},${expr})`;
+}
+
 const QUALITY = {
   high: { crf: 18, vp9: 24, preset: 'slow', ab: '320k' },
   standard: { crf: 22, vp9: 32, preset: 'medium', ab: '192k' },
@@ -262,22 +285,46 @@ function buildArgs(plan, outPath, extra = {}) {
     const op = c.opacity !== undefined ? c.opacity : 1;
     if (op < 0.999) parts.push(`colorchannelmixer=aa=${n3(op)}`);
     if (c.fadeIn > 0) parts.push(`fade=t=in:st=0:d=${n3(c.fadeIn)}:alpha=1`);
-    if (c.fadeOut > 0) parts.push(`fade=t=out:st=${n3(Math.max(0, c.dur - c.fadeOut))}:d=${n3(c.fadeOut)}:alpha=1`);
+    if (c.xfadeIn > 0) parts.push(`fade=t=in:st=0:d=${n3(c.xfadeIn)}:alpha=1`); // crossfade over the previous clip
+    const base = c.fadeBase !== undefined ? c.fadeBase : c.dur; // a crossfade tail runs past the clip's own end
+    if (c.fadeOut > 0) parts.push(`fade=t=out:st=${n3(Math.max(0, base - c.fadeOut))}:d=${n3(c.fadeOut)}:alpha=1`);
     return parts.length ? ',' + parts.join(',') : '';
   };
+
+  // Freeze the last frame when a crossfade outlasts the outgoing clip's source.
+  const hold = c => (c.hold > 0.001 && !c.isImage ? `tpad=stop_mode=clone:stop_duration=${n3(c.hold)},` : '');
 
   const f = [];
   if (!audioOnly) {
     let last = `[${baseIdx}:v]`;
     vclips.forEach((c, i) => {
-      const S = n3(c.start), E = n3(c.start + c.dur);
+      const S = n3(c.start), E = n3(c.start + c.dur + (c.hold > 0.001 && !c.isImage ? c.hold : 0));
       const af = alphaChain(c);
       if (c.kind === 'text' || c.kind === 'shape') {
         f.push(`[${c.idx}:v]setpts=PTS-STARTPTS,format=rgba${af},format=yuva420p,setpts=PTS+${S}/TB[v${i}]`);
         f.push(`${last}[v${i}]overlay=x=0:y=0:eof_action=pass:enable='between(t,${S},${E})'[o${i}]`);
+      } else if (c.motion && c.motion.length) {
+        // Animated zoom/pan ("camera" per clip). FFmpeg can't change a frame's size mid-stream, so the clip is laid out
+        // at fit size on a transparent canvas and a per-frame `perspective` warp samples the visible region with
+        // sub-pixel precision. Mirrors clipGeometry()/transformAt() in src/js/store.js.
+        const g = geometry(c, P);
+        const srcW = c.width * (1 - c.crop.l - c.crop.r), srcH = c.height * (1 - c.crop.t - c.crop.b);
+        const fit = Math.min(P.width / srcW, P.height / srcH);
+        const FW = even(srcW * fit), FH = even(srcH * fit);
+        const minZ = Math.min(...c.motion.map(k => k.scale));
+        const m = Math.max(1, 1 / Math.max(0.05, minZ));
+        const CW = even(P.width * m) + 4, CH = even(P.height * m) + 4; // ≥2px transparent border: outside stays empty
+        const T = `((in-1)/${n3(P.fps)}+${n3(c.in)})`; // perspective's frame counter starts at 1
+        const Z = `(${motionExpr(c.motion, 'scale', T)})`, X = `(${motionExpr(c.motion, 'x', T)})`, Y = `(${motionExpr(c.motion, 'y', T)})`;
+        const sx = ox => `'${CW / 2}+(${ox}-${P.width / 2}-${X})/${Z}'`, sy = oy => `'${CH / 2}+(${oy}-${P.height / 2}-${Y})/${Z}'`;
+        const persp = `perspective=x0=${sx(0)}:y0=${sy(0)}:x1=${sx(CW)}:y1=${sy(0)}:x2=${sx(0)}:y2=${sy(CH)}:x3=${sx(CW)}:y3=${sy(CH)}:interpolation=cubic:eval=frame`;
+        const still = c.isImage ? '' : `fps=${n3(P.fps)},`;
+        f.push(`[${c.idx}:v]setpts=PTS-STARTPTS,${hold(c)}${still}crop=${g.cw}:${g.ch}:${g.cx}:${g.cy},scale=${FW}:${FH}:flags=bicubic,setsar=1,format=rgba${af},format=yuva420p,` +
+          `pad=${CW}:${CH}:${(CW - FW) / 2}:${(CH - FH) / 2}:color=black@0,${persp},crop=${even(P.width)}:${even(P.height)}:0:0,setpts=PTS+${S}/TB[v${i}]`);
+        f.push(`${last}[v${i}]overlay=x=0:y=0:eof_action=pass:enable='between(t,${S},${E})'[o${i}]`);
       } else {
         const g = geometry(c, P);
-        f.push(`[${c.idx}:v]setpts=PTS-STARTPTS,crop=${g.cw}:${g.ch}:${g.cx}:${g.cy},scale=${g.dw}:${g.dh},setsar=1,format=rgba${af},format=yuva420p,setpts=PTS+${S}/TB[v${i}]`);
+        f.push(`[${c.idx}:v]setpts=PTS-STARTPTS,${hold(c)}crop=${g.cw}:${g.ch}:${g.cx}:${g.cy},scale=${g.dw}:${g.dh},setsar=1,format=rgba${af},format=yuva420p,setpts=PTS+${S}/TB[v${i}]`);
         f.push(`${last}[v${i}]overlay=x=${g.dx}:y=${g.dy}:eof_action=pass:enable='between(t,${S},${E})'[o${i}]`);
       }
       last = `[o${i}]`;
@@ -374,6 +421,15 @@ function runExport(plan, outPath, onProgress) {
       }
     };
     const args = buildArgs(plan, outPath, { listFile, pngPaths });
+    // Animated clips make long filter graphs; Windows caps a command line at 32K characters,
+    // so large graphs go to FFmpeg through a script file instead.
+    const fi = args.indexOf('-filter_complex');
+    if (fi >= 0 && args[fi + 1].length > 6000) {
+      const script = path.join(os.tmpdir(), `montage-graph-${crypto.randomBytes(6).toString('hex')}.txt`);
+      fs.writeFileSync(script, args[fi + 1], 'utf8');
+      tempFiles.push(script);
+      args.splice(fi, 2, '-filter_complex_script', script);
+    }
     const p = spawn(FFMPEG, args, { windowsHide: true });
     current = p;
     let err = '', buf = '', canceled = false;
@@ -401,5 +457,76 @@ function runExport(plan, outPath, onProgress) {
 }
 
 function cancelExport() { if (current) current.cancel(); }
+const isExporting = () => current !== null;
 
-module.exports = { FFMPEG, FFPROBE, probe, thumbs, peaks, proxy, runExport, cancelExport, buildArgs };
+// ---------- Analysis (used by the automation bridge / MCP server) ----------
+
+/** Run ffmpeg and resolve with its stderr (where the analysis filters log), rejecting on failure. */
+function runForLog(args) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(FFMPEG, args, { windowsHide: true });
+    let err = '';
+    p.stdout.on('data', () => {});
+    p.stderr.on('data', d => { err += d; if (err.length > 64 * 1024 * 1024) err = err.slice(-32 * 1024 * 1024); });
+    p.on('error', reject);
+    p.on('close', code => code === 0 ? resolve(err) : reject(new Error(err.trim().split(/\r?\n/).slice(-4).join('\n') || `ffmpeg exited with ${code}`)));
+  });
+}
+
+const MAX_EVENTS = 5000;
+const r3 = v => Math.round(v * 1000) / 1000;
+
+/**
+ * Find silent stretches and audio levels.
+ * noiseDb: threshold in dBFS (default -35), minDuration: shortest silence to report in seconds (default 0.5).
+ */
+async function detectSilence(file, { noiseDb = -35, minDuration = 0.5, duration = 0 } = {}) {
+  const log = await runForLog(['-hide_banner', '-nostats', '-i', file, '-vn', '-sn', '-dn',
+    '-af', `silencedetect=noise=${Number(noiseDb)}dB:d=${Number(minDuration)},volumedetect`, '-f', 'null', '-']);
+  const silences = [];
+  let open = null;
+  for (const line of log.split(/\r?\n/)) {
+    let m = /silence_start:\s*(-?[\d.]+)/.exec(line);
+    if (m) { open = Math.max(0, parseFloat(m[1])); continue; }
+    m = /silence_end:\s*([\d.]+)/.exec(line);
+    if (m && open !== null) {
+      const end = parseFloat(m[1]);
+      if (silences.length < MAX_EVENTS) silences.push({ start: r3(open), end: r3(end), duration: r3(end - open) });
+      open = null;
+    }
+  }
+  if (open !== null && duration > open && silences.length < MAX_EVENTS) {
+    silences.push({ start: r3(open), end: r3(duration), duration: r3(duration - open) });
+  }
+  const mean = /mean_volume:\s*(-?[\d.]+) dB/.exec(log);
+  const max = /max_volume:\s*(-?[\d.]+) dB/.exec(log);
+  return {
+    silences,
+    meanVolumeDb: mean ? parseFloat(mean[1]) : null,
+    maxVolumeDb: max ? parseFloat(max[1]) : null,
+  };
+}
+
+/** Timestamps where the picture changes sharply (hard cuts). threshold 0..1, default 0.3. */
+async function detectScenes(file, { threshold = 0.3 } = {}) {
+  const t = Math.min(0.95, Math.max(0.05, Number(threshold) || 0.3));
+  const log = await runForLog(['-hide_banner', '-nostats', '-i', file, '-an', '-sn', '-dn',
+    '-vf', `scale=320:-2,select='gt(scene\\,${t})',metadata=print:key=lavfi.scene_score`, '-f', 'null', '-']);
+  const scenes = [];
+  let pending = null;
+  for (const line of log.split(/\r?\n/)) {
+    const m = /pts_time:\s*([\d.]+)/.exec(line);
+    if (m) { pending = parseFloat(m[1]); continue; }
+    const s = /lavfi\.scene_score=([\d.]+)/.exec(line);
+    if (s && pending !== null) {
+      if (scenes.length < MAX_EVENTS) scenes.push({ time: r3(pending), score: r3(parseFloat(s[1])) });
+      pending = null;
+    }
+  }
+  return { scenes };
+}
+
+module.exports = {
+  FFMPEG, FFPROBE, probe, thumbs, peaks, proxy, runExport, cancelExport, isExporting, buildArgs,
+  detectSilence, detectScenes,
+};

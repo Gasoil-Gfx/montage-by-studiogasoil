@@ -1,8 +1,8 @@
 import { state, emit, commit, addMediaClips, mediaById, q, totalDuration } from './store.js';
 import { uid, el, fmtDur, toast, setStatus } from './util.js';
 
-/** Probe files and add them to the bin. Returns the new media items. */
-export async function importPaths(paths) {
+/** Probe files and add them to the bin. Returns the new media items. Failures are pushed to `errors` if given. */
+export async function importPaths(paths, errors = null) {
   const added = [];
   for (const p of paths) {
     const existing = state.media.find(m => m.path === p);
@@ -16,6 +16,7 @@ export async function importPaths(paths) {
       loadExtras(m);
     } catch (err) {
       toast(`${p.split(/[\\/]/).pop()}: ${cleanErr(err)}`, 'error', 5000);
+      if (errors) errors.push({ path: p, error: cleanErr(err) });
     }
   }
   setStatus('');

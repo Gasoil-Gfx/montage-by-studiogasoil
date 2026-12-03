@@ -7,6 +7,9 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
+    "test": "node --test mcp/test/protocol.test.js",
+    "mcp": "node mcp/server.js",
+    "mcp:test": "node mcp/test/e2e.js",
     "dist": "electron-builder --publish never",
     "dist:win": "electron-builder --win --x64 --publish never",
     "dist:mac": "electron-builder --mac --publish never",

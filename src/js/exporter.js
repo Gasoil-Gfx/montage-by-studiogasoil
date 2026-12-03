@@ -1,9 +1,9 @@
-import { state, emit, mediaById, totalDuration, clipEnd, closeGaps, isGraphic, EPS } from './store.js';
+import { state, emit, mediaById, totalDuration, clipEnd, closeGaps, isGraphic, EPS, activeXfade, prevAdjacent } from './store.js';
 import { renderGraphicPng } from './graphics.js';
 import { el, fmtTC, toast } from './util.js';
 import { cleanErr } from './media.js';
 
-const FORMATS = [
+export const FORMATS = [
   { id: 'mp4', label: 'MP4 (H.264)', ext: 'mp4', name: 'MP4 video' },
   { id: 'mov', label: 'MOV (H.264)', ext: 'mov', name: 'QuickTime movie' },
   { id: 'mkv', label: 'MKV (H.264)', ext: 'mkv', name: 'Matroska video' },
@@ -70,15 +70,16 @@ export function analyzeSameAsInput() {
     const layered = vSorted.some((c, i) => i > 0 && c.start < clipEnd(vSorted[i - 1]) - EPS);
     const transformed = vSorted.some(c =>
       Math.abs(c.crop.l) > EPS || Math.abs(c.crop.t) > EPS || Math.abs(c.crop.r) > EPS || Math.abs(c.crop.b) > EPS ||
-      Math.abs(c.scale - 1) > EPS || c.x !== 0 || c.y !== 0);
+      Math.abs(c.scale - 1) > EPS || c.x !== 0 || c.y !== 0 || (Array.isArray(c.motion) && c.motion.length > 0));
     const faded = vSorted.some(c =>
-      (c.fadeIn || 0) > EPS || (c.fadeOut || 0) > EPS || (c.opacity !== undefined && Math.abs(c.opacity - 1) > EPS));
+      (c.fadeIn || 0) > EPS || (c.fadeOut || 0) > EPS || (c.opacity !== undefined && Math.abs(c.opacity - 1) > EPS) ||
+      activeXfade(c) > 0);
     const resOrFpsChanged = even(state.project.width) !== even(ref.width) ||
       even(state.project.height) !== even(ref.height) || Math.abs(state.project.fps - ref.fps) > 0.05;
 
     if (layered) fail('Layered video tracks');
     else if (transformed) fail('Visual crop or transform applied');
-    else if (faded) fail('Video fade or opacity applied');
+    else if (faded) fail('Video fade, crossfade or opacity applied');
     else if (resOrFpsChanged) fail('Resolution or frame rate changed');
     else if (hasAudio) {
       const audioMismatch = audioClips.length !== vSorted.length || audioClips.some((a, i) => {
@@ -133,14 +134,23 @@ export function buildPlan(format, quality, opts = {}) {
       };
     }
     const m = mediaById(c.mediaId);
+    // Crossfade out of this clip: it keeps playing (or holds its last frame) under the next clip's fade-in.
+    const next = videoClips.find(n => n !== c && prevAdjacent(n) === c && activeXfade(n) > 0);
+    const tail = next ? activeXfade(next) : 0;
+    const avail = m.isImage ? tail : Math.max(0, (m.duration || 0) - c.out);
+    const run = Math.min(tail, avail);
     return {
       kind: 'media',
       isImage: !!m.isImage,
       path: m.path,
       in: c.in,
-      dur: c.out - c.in,
+      dur: c.out - c.in + run,
+      fadeBase: c.out - c.in,
+      hold: Math.max(0, tail - run),
+      xfadeIn: activeXfade(c),
       start: c.start,
       crop: c.crop,
+      motion: Array.isArray(c.motion) && c.motion.length ? c.motion : null,
       scale: c.scale,
       x: c.x,
       y: c.y,

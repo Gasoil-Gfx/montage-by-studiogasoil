@@ -1,6 +1,6 @@
 import {
   state, emit, commit, selectedClips, mediaById, clipDur, clipEnd, linkedOf, unlink, relinkSelection, clampScale,
-  isGraphic,
+  isGraphic, hasMotion, transformAt, sourceTimeAt, setTransform, upsertKey, EASINGS, prevAdjacent, XFADE_MAX,
 } from './store.js';
 import {
   TEXT_FONTS, TEXT_STYLES, SHAPE_PRESETS, COLOR_SWATCHES, shapePresetById, getRecentColors, addRecentColor,
@@ -146,6 +146,82 @@ export class Inspector {
     return el('label', { class: 'toggle-row' }, el('span', {}, label), chk, el('span', { class: 'switch' }));
   }
 
+  motionSection(sec, c) {
+    sec.append(el('h4', {}, 'Zoom animation'));
+    const fps = state.project.fps;
+    const inClip = state.playhead >= c.start - 1e-6 && state.playhead <= clipEnd(c) + 1e-6;
+    const addKey = () => {
+      if (!inClip) return;
+      commit();
+      const t = sourceTimeAt(c);
+      upsertKey(c, t, transformAt(c, t));
+      emit('clipprops'); this.render();
+    };
+    if (!hasMotion(c)) {
+      sec.append(el('p', { class: 'muted small' },
+        'Add a keyframe, move the playhead, then change Scale or drag the picture: a second keyframe is set and Montage eases between them.'));
+      sec.append(el('button', { class: 'wide', disabled: !inClip, onclick: addKey, title: inClip ? '' : 'Put the playhead over this clip' }, 'Add keyframe at playhead'));
+      return;
+    }
+    const list = el('div', { class: 'motion-keys' });
+    const here = sourceTimeAt(c);
+    for (const k of c.motion) {
+      const at = c.start + (k.t - c.in);
+      const on = Math.abs(k.t - here) <= 0.5 / fps;
+      list.append(el('div', { class: 'export-row' + (on ? ' active' : ''), style: 'cursor:pointer', title: 'Go to this keyframe',
+        onclick: e => { if (e.target.closest('button')) return; state.playhead = Math.max(0, at); emit('seek'); this.render(); } },
+        el('span', { class: 'k mono' }, (on ? '◆ ' : '◇ ') + fmtTC(Math.max(0, at), fps)),
+        el('span', { class: 'v mono' }, `${Math.round(k.scale * 100)}%  ${k.x}, ${k.y}`),
+        el('button', { class: 'icon ghost', title: 'Delete keyframe', html: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+          onclick: () => {
+            commit();
+            const rest = c.motion.filter(x => x !== k);
+            if (rest.length) c.motion = rest;
+            else { Object.assign(c, { scale: k.scale, x: k.x, y: k.y }); delete c.motion; }
+            emit('clipprops'); this.render();
+          } })));
+    }
+    sec.append(list);
+    const easeNames = { 'ease-in-out': 'Smooth (ease in & out)', linear: 'Linear', 'ease-in': 'Ease in', 'ease-out': 'Ease out' };
+    const easeSel = el('select', {}, EASINGS.map(e => el('option', { value: e }, easeNames[e])));
+    easeSel.value = c.motion[0].ease || 'ease-in-out';
+    easeSel.addEventListener('change', () => { commit(); c.motion = c.motion.map(k => ({ ...k, ease: easeSel.value })); emit('clipprops'); });
+    sec.append(el('div', { class: 'field' }, el('label', {}, 'Easing'), easeSel));
+    sec.append(el('div', { class: 'btn-row' },
+      el('button', { disabled: !inClip, onclick: addKey }, 'Keyframe here'),
+      el('button', {
+        onclick: () => {
+          commit();
+          const tr = transformAt(c, sourceTimeAt(c));
+          delete c.motion;
+          Object.assign(c, { scale: tr.scale, x: Math.round(tr.x), y: Math.round(tr.y) });
+          emit('clipprops'); this.render();
+        },
+      }, 'Remove animation')));
+  }
+
+  /** Crossfade from the clip that ends right where this one starts on the same track. */
+  transitionSection(sec, c) {
+    sec.append(el('h4', {}, 'Transition'));
+    const prev = prevAdjacent(c);
+    if (!prev) {
+      sec.append(el('p', { class: 'muted small' }, 'Butt this clip against another one on the same track to crossfade between them.'));
+      return;
+    }
+    const max = Math.max(0.1, Math.min(XFADE_MAX, clipDur(c)));
+    const cur = Math.min(c.xfade || 0, max);
+    const set = v => { commit(); c.xfade = v; if (!v) delete c.xfade; emit('clipprops'); this.render(); };
+    sec.append(el('div', { class: 'chips' }, [['None', 0], ['Crossfade 0.5s', 0.5], ['Crossfade 1s', 1]].map(([name, v]) => el('button', {
+      class: 'chip' + (Math.abs(cur - v) < 0.01 ? ' primary' : ''),
+      title: v ? `Blend in from the previous clip over ${v} s` : 'Hard cut',
+      onclick: () => set(Math.min(v, max)),
+    }, name))));
+    sec.append(this.slider({
+      label: 'Crossfade length', min: 0, max, step: 0.05, value: cur, unit: 's',
+      onChange: v => { c.xfade = v; if (!v) delete c.xfade; },
+    }));
+  }
+
   fadeSection(sec, c) {
     sec.append(el('h4', {}, 'Opacity & fades'));
     sec.append(this.slider({
@@ -188,6 +264,8 @@ export class Inspector {
     const m = mediaById(c.mediaId);
     const sec = el('div', { class: 'insp-section' }, ...this.header(c, 'V'));
 
+    this.transitionSection(sec, c);
+
     // ---- crop
     const cropOn = state.cropMode;
     sec.append(el('h4', {}, 'Crop'));
@@ -218,24 +296,27 @@ export class Inspector {
 
     // ---- transform
     sec.append(el('h4', {}, 'Position & size'));
+    // With a zoom animation these show the animated values at the playhead, and edits set a keyframe there.
+    const tr = transformAt(c, sourceTimeAt(c));
     sec.append(this.slider({
-      label: 'Scale', min: 0.1, max: 4, step: 0.01, value: c.scale, unit: '%',
-      fmt: v => v * 100, parse: v => v / 100, onChange: v => { c.scale = clampScale(v); },
+      label: 'Scale', min: 0.1, max: 4, step: 0.01, value: tr.scale, unit: '%',
+      fmt: v => v * 100, parse: v => v / 100, onChange: v => { setTransform(c, { scale: clampScale(v) }); },
     }));
     sec.append(el('div', { class: 'grid2' },
-      this.numberField('X', c.x, 'px', v => { c.x = Math.round(v); }),
-      this.numberField('Y', c.y, 'px', v => { c.y = Math.round(v); })));
+      this.numberField('X', Math.round(tr.x), 'px', v => { setTransform(c, { x: Math.round(v) }); }),
+      this.numberField('Y', Math.round(tr.y), 'px', v => { setTransform(c, { y: Math.round(v) }); })));
     const P = state.project;
     const fitFill = fill => {
       const sw = m.width * (1 - c.crop.l - c.crop.r), sh = m.height * (1 - c.crop.t - c.crop.b);
       const fit = Math.min(P.width / sw, P.height / sh), fl = Math.max(P.width / sw, P.height / sh);
-      commit(); c.scale = fill ? fl / fit : 1; c.x = 0; c.y = 0; emit('clipprops'); this.render();
+      commit(); setTransform(c, { scale: fill ? fl / fit : 1, x: 0, y: 0 }); emit('clipprops'); this.render();
     };
     sec.append(el('div', { class: 'btn-row' },
       el('button', { onclick: () => fitFill(false), title: 'Whole picture visible' }, 'Fit'),
       el('button', { onclick: () => fitFill(true), title: 'Fill the frame, cropping edges' }, 'Fill'),
-      el('button', { onclick: () => { commit(); c.x = 0; c.y = 0; emit('clipprops'); this.render(); } }, 'Center')));
+      el('button', { onclick: () => { commit(); setTransform(c, { x: 0, y: 0 }); emit('clipprops'); this.render(); } }, 'Center')));
 
+    this.motionSection(sec, c);
     this.fadeSection(sec, c);
     sec.append(el('p', { class: 'muted small' }, 'Tip: drag the picture in the preview to move it.'));
     sec.append(this.linkRow(c));

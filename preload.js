@@ -30,4 +30,14 @@ contextBridge.exposeInMainWorld('api', {
   setDirty: v => ipcRenderer.send('app:dirty', v),
   setTitle: t => ipcRenderer.send('app:title', t),
   pathForFile: f => webUtils.getPathForFile(f),
+  readProject: filePath => ipcRenderer.invoke('project:read', filePath),
+
+  // Automation bridge (electron/automation.js <-> src/js/automation.js). Inert unless automation is enabled.
+  onAutomationCall: cb => {
+    const h = (_e, msg) => cb(msg);
+    ipcRenderer.on('automation:call', h);
+    return () => ipcRenderer.removeListener('automation:call', h);
+  },
+  automationReply: (id, payload) => ipcRenderer.send('automation:reply', id, payload),
+  automationReady: () => ipcRenderer.send('automation:ready'),
 });
