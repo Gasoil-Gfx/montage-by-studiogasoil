@@ -1,4 +1,4 @@
-import { state, emit, mediaById, totalDuration, clipEnd, closeGaps, isGraphic, EPS, activeXfade, prevAdjacent } from './store.js';
+import { state, emit, mediaById, clipEnd, closeGaps, isGraphic, EPS, activeXfade, prevAdjacent } from './store.js';
 import { renderGraphicPng } from './graphics.js';
 import { el, fmtTC, toast } from './util.js';
 import { cleanErr } from './media.js';
@@ -8,12 +8,38 @@ export const FORMATS = [
   { id: 'mov', label: 'MOV (H.264)', ext: 'mov', name: 'QuickTime movie' },
   { id: 'mkv', label: 'MKV (H.264)', ext: 'mkv', name: 'Matroska video' },
   { id: 'webm', label: 'WebM (VP9)', ext: 'webm', name: 'WebM video' },
-  { id: 'mp3', label: 'MP3 (Audio)', ext: 'mp3', name: 'MP3 audio' },
-  { id: 'wav', label: 'WAV (Audio)', ext: 'wav', name: 'WAV audio' },
+  { id: 'mp3', label: 'MP3 (Audio)', ext: 'mp3', name: 'MP3 audio', audio: true },
+  { id: 'wav', label: 'WAV (Audio)', ext: 'wav', name: 'WAV audio', audio: true },
 ];
 const COPY_EXTS = new Set(['mp4', 'mov', 'm4v', 'mkv', 'webm', 'ts', 'mts', 'avi', 'flv', 'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus']);
+const AUDIO_COPY_EXTS = new Set(['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus']);
 const REENCODE_VIDEO_EXTS = new Set(['mp4', 'mov', 'mkv', 'webm']);
 const REENCODE_AUDIO_EXTS = new Set(['mp3', 'wav', 'm4a', 'flac', 'ogg', 'opus']);
+
+function audioExtFor(rawExt, acodec) {
+  if (AUDIO_COPY_EXTS.has(rawExt)) return rawExt;
+  const c = String(acodec || '').toLowerCase();
+  if (c === 'aac') return 'm4a';
+  if (c === 'mp3') return 'mp3';
+  if (c === 'opus') return 'opus';
+  if (c === 'vorbis') return 'ogg';
+  if (c === 'flac') return 'flac';
+  if (c.startsWith('pcm_')) return 'wav';
+  return null;
+}
+
+function activeDuration(videoClips, audioClips) {
+  let end = 0;
+  for (const c of videoClips) end = Math.max(end, clipEnd(c));
+  for (const c of audioClips) end = Math.max(end, clipEnd(c));
+  return end;
+}
+
+function formatsFor(info) {
+  if (!info.hasVideo) return FORMATS.filter(f => f.audio);
+  if (!info.hasAudio) return FORMATS.filter(f => !f.audio);
+  return FORMATS;
+}
 
 const ICON_CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 const ICON_CHECK = '<svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg>';
@@ -45,10 +71,12 @@ export function analyzeSameAsInput() {
   const ref = firstMediaClip ? mediaById(firstMediaClip.mediaId) : null;
   const hasGraphics = videoClips.some(isGraphic);
 
-  const srcExt = (ref && (ref.ext || extOf(ref.path))) || (hasVideo ? 'mp4' : 'mp3');
+  const rawExt = (ref && (ref.ext || extOf(ref.path))) || (hasVideo ? 'mp4' : 'mp3');
+  const audioCopyExt = !hasVideo ? audioExtFor(rawExt, ref && ref.acodec) : null;
+  const srcExt = hasVideo ? rawExt : (audioCopyExt || 'mp3');
   const matchExt = hasVideo
-    ? (REENCODE_VIDEO_EXTS.has(srcExt) && !(ref && ref.isImage) ? srcExt : 'mp4')
-    : (REENCODE_AUDIO_EXTS.has(srcExt) ? srcExt : 'mp3');
+    ? (REENCODE_VIDEO_EXTS.has(rawExt) && !(ref && ref.isImage) ? rawExt : 'mp4')
+    : (REENCODE_AUDIO_EXTS.has(rawExt) ? rawExt : (audioCopyExt && REENCODE_AUDIO_EXTS.has(audioCopyExt) ? audioCopyExt : 'mp3'));
 
   const tol = 1 / state.project.fps + EPS;
   let canCopy = true;
@@ -61,7 +89,9 @@ export function analyzeSameAsInput() {
     fail('Text or shape layers added');
   } else if (!ref || ref.isImage) {
     fail('Image clip requires encoding');
-  } else if (!COPY_EXTS.has(srcExt)) {
+  } else if (!hasVideo && !audioCopyExt) {
+    fail('Audio codec requires conversion');
+  } else if (hasVideo && !COPY_EXTS.has(srcExt)) {
     fail(`.${srcExt.toUpperCase()} requires re-encoding`);
   } else if ([...videoClips, ...audioClips].some(c => mediaById(c.mediaId)?.path !== ref.path)) {
     fail('Multiple source files on timeline');
@@ -105,8 +135,10 @@ export function analyzeSameAsInput() {
   const segments = primary.map(c => ({ in: c.in, dur: c.out - c.in }));
   const isCut = !!ref && (segments.length > 1 || segments[0].in > 0.05 || segments[0].dur < ref.duration - 0.05);
   const copy = canCopy && ref ? { path: ref.path, segments, hasVideo, hasAudio, ext: srcExt } : null;
+  const duration = activeDuration(videoClips, audioClips);
+  const audioDuration = activeDuration([], audioClips);
 
-  return { ref, srcExt, matchExt, hasVideo, hasAudio, canCopy, reason, hasGaps, isCut, copy };
+  return { ref, srcExt, matchExt, hasVideo, hasAudio, canCopy, reason, hasGaps, isCut, copy, duration, audioDuration };
 }
 
 export function buildPlan(format, quality, opts = {}) {
@@ -115,13 +147,15 @@ export function buildPlan(format, quality, opts = {}) {
       mode: 'copy',
       copy: opts.copy,
       project: { width: state.project.width, height: state.project.height, fps: state.project.fps },
-      duration: totalDuration(),
+      duration: opts.copy.segments.reduce((s, x) => s + x.dur, 0),
       format: opts.copy.ext,
     };
   }
   const { videoClips, audioClips } = activeClips();
+  const isAudioOut = REENCODE_AUDIO_EXTS.has(format) || !videoClips.length;
+  const outVideo = isAudioOut ? [] : videoClips;
   const P = state.project;
-  const mappedVideo = videoClips.map(c => {
+  const mappedVideo = outVideo.map(c => {
     if (isGraphic(c)) {
       return {
         kind: c.kind,
@@ -135,7 +169,7 @@ export function buildPlan(format, quality, opts = {}) {
     }
     const m = mediaById(c.mediaId);
     // Crossfade out of this clip: it keeps playing (or holds its last frame) under the next clip's fade-in.
-    const next = videoClips.find(n => n !== c && prevAdjacent(n) === c && activeXfade(n) > 0);
+    const next = outVideo.find(n => n !== c && prevAdjacent(n) === c && activeXfade(n) > 0);
     const tail = next ? activeXfade(next) : 0;
     const avail = m.isImage ? tail : Math.max(0, (m.duration || 0) - c.out);
     const run = Math.min(tail, avail);
@@ -168,7 +202,7 @@ export function buildPlan(format, quality, opts = {}) {
   return {
     mode: opts.mode || 'custom',
     project: { width: P.width, height: P.height, fps: P.fps },
-    duration: totalDuration(),
+    duration: activeDuration(outVideo, audioClips),
     format,
     quality,
     source: opts.source || null,
@@ -233,6 +267,8 @@ export function openExportDialog() {
       if (info.hasVideo) {
         rows.push(specRow('Video', `${P.width} × ${P.height} · ${P.fps} fps`));
         if (ref && ref.vbitrate > 0) rows.push(specRow('Bitrate', fmtBitrate(ref.vbitrate)));
+      } else {
+        rows.push(specRow('Video', 'None (audio only)'));
       }
       if (info.hasAudio) {
         const aParts = [];
@@ -240,9 +276,9 @@ export function openExportDialog() {
         if (ref && ref.sampleRate) aParts.push(`${(ref.sampleRate / 1000).toFixed(ref.sampleRate % 1000 ? 1 : 0)} kHz`);
         rows.push(specRow('Audio', aParts.length ? aParts.join(' · ') : 'Original'));
       } else if (info.hasVideo) {
-        rows.push(specRow('Audio', 'None'));
+        rows.push(specRow('Audio', 'None (video only)'));
       }
-      rows.push(specRow('Duration', el('span', { class: 'mono' }, fmtTC(totalDuration(), P.fps))));
+      rows.push(specRow('Duration', el('span', { class: 'mono' }, fmtTC(info.duration, P.fps))));
       body.append(el('div', { class: 'export-specs' }, ...rows));
 
       if (!info.canCopy && info.reason) {
@@ -268,7 +304,9 @@ export function openExportDialog() {
           el('span', { class: 'switch' })));
       }
     } else {
-      const fmt = el('select', {}, FORMATS.map(f => el('option', { value: f.id }, f.label)));
+      const availFormats = formatsFor(info);
+      if (!availFormats.some(f => f.id === customFmt)) customFmt = availFormats[0].id;
+      const fmt = el('select', {}, availFormats.map(f => el('option', { value: f.id }, f.label)));
       fmt.value = customFmt;
       fmt.addEventListener('change', () => { customFmt = fmt.value; renderForm(); });
       const qual = el('select', {},
@@ -278,15 +316,20 @@ export function openExportDialog() {
       qual.value = customQual;
       qual.addEventListener('change', () => { customQual = qual.value; });
 
-      const isAudio = customFmt === 'mp3' || customFmt === 'wav';
+      const isAudio = !!availFormats.find(f => f.id === customFmt)?.audio;
       const grid = el('div', { class: 'export-custom-grid' + (customFmt === 'wav' ? ' single' : '') },
         el('div', { class: 'field' }, el('label', {}, 'Format'), fmt));
       if (customFmt !== 'wav') grid.append(el('div', { class: 'field' }, el('label', {}, 'Quality'), qual));
       body.append(grid);
 
       const rows = [];
-      if (!isAudio) rows.push(specRow('Video', `${P.width} × ${P.height} · ${P.fps} fps`));
-      rows.push(specRow('Duration', el('span', { class: 'mono' }, fmtTC(totalDuration(), P.fps))));
+      if (isAudio) {
+        if (!info.hasVideo) rows.push(specRow('Video', 'None (audio only)'));
+      } else {
+        rows.push(specRow('Video', `${P.width} × ${P.height} · ${P.fps} fps`));
+        if (!info.hasAudio) rows.push(specRow('Audio', 'None (video only)'));
+      }
+      rows.push(specRow('Duration', el('span', { class: 'mono' }, fmtTC(isAudio ? info.audioDuration : info.duration, P.fps))));
       body.append(el('div', { class: 'export-specs' }, ...rows));
     }
   }
@@ -313,7 +356,10 @@ export function openExportDialog() {
         });
       }
     } else {
-      const f = FORMATS.find(x => x.id === customFmt) || FORMATS[0];
+      const availFormats = formatsFor(info);
+      const f = availFormats.find(x => x.id === customFmt) || availFormats[0];
+      customFmt = f.id;
+      last.format = customFmt;
       ext = f.ext;
       label = f.name;
       plan = buildPlan(f.id, customQual);

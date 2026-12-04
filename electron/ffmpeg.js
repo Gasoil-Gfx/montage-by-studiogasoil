@@ -242,12 +242,12 @@ function buildArgs(plan, outPath, extra = {}) {
 
   const P = { width: even(plan.project.width), height: even(plan.project.height), fps: plan.project.fps };
   const D = n3(plan.duration);
-  const audioOnly = AUDIO_FORMATS.has(plan.format);
+  const audioOnly = AUDIO_FORMATS.has(plan.format) || !plan.videoClips || plan.videoClips.length === 0;
   const matchSource = plan.quality === 'source' && plan.source;
   const q = QUALITY[plan.quality] || QUALITY.standard;
   const sr = (matchSource && plan.source.sampleRate) || 48000;
   const cl = (matchSource && plan.source.channels === 1) ? 'mono' : 'stereo';
-  const dropAudio = !audioOnly && matchSource && plan.audioClips.length === 0;
+  const dropAudio = !audioOnly && (!plan.audioClips || plan.audioClips.length === 0);
 
   const args = ['-y', '-hide_banner', '-nostats', '-progress', 'pipe:1'];
   let idx = 0;
@@ -348,7 +348,9 @@ function buildArgs(plan, outPath, extra = {}) {
 
   args.push('-filter_complex', f.join(';'));
   if (!audioOnly) args.push('-map', '[vout]');
+  else args.push('-vn');
   if (!dropAudio) args.push('-map', '[aout]');
+  else args.push('-an');
 
   const srcVbr = matchSource && plan.source.vbitrate > 0 ? Math.max(100000, Math.round(plan.source.vbitrate)) : 0;
   const srcAbK = matchSource && plan.source.abitrate > 0 ? Math.round(plan.source.abitrate / 1000) : 0;
@@ -356,8 +358,10 @@ function buildArgs(plan, outPath, extra = {}) {
 
   switch (plan.format) {
     case 'webm':
-      if (srcVbr) args.push('-c:v', 'libvpx-vp9', '-b:v', String(srcVbr), '-row-mt', '1', '-deadline', 'good', '-cpu-used', '4', '-r', n3(P.fps));
-      else args.push('-c:v', 'libvpx-vp9', '-crf', String(matchSource ? 24 : q.vp9), '-b:v', '0', '-row-mt', '1', '-deadline', 'good', '-cpu-used', '4', '-r', n3(P.fps));
+      if (!audioOnly) {
+        if (srcVbr) args.push('-c:v', 'libvpx-vp9', '-b:v', String(srcVbr), '-row-mt', '1', '-deadline', 'good', '-cpu-used', '4', '-r', n3(P.fps));
+        else args.push('-c:v', 'libvpx-vp9', '-crf', String(matchSource ? 24 : q.vp9), '-b:v', '0', '-row-mt', '1', '-deadline', 'good', '-cpu-used', '4', '-r', n3(P.fps));
+      }
       if (!dropAudio) args.push('-c:a', 'libopus', '-b:a', abFor('160k', 256));
       break;
     case 'mp3':
@@ -377,13 +381,15 @@ function buildArgs(plan, outPath, extra = {}) {
       args.push('-c:a', 'libopus', '-b:a', abFor('160k', 256));
       break;
     default: // mp4 / mov / mkv
-      if (srcVbr) {
-        args.push('-c:v', 'libx264', '-preset', 'medium', '-b:v', String(srcVbr),
-          '-maxrate', String(Math.round(srcVbr * 1.5)), '-bufsize', String(Math.round(srcVbr * 2)),
-          '-pix_fmt', 'yuv420p', '-r', n3(P.fps));
-      } else {
-        args.push('-c:v', 'libx264', '-preset', matchSource ? 'medium' : q.preset,
-          '-crf', String(matchSource ? 18 : q.crf), '-pix_fmt', 'yuv420p', '-r', n3(P.fps));
+      if (!audioOnly) {
+        if (srcVbr) {
+          args.push('-c:v', 'libx264', '-preset', 'medium', '-b:v', String(srcVbr),
+            '-maxrate', String(Math.round(srcVbr * 1.5)), '-bufsize', String(Math.round(srcVbr * 2)),
+            '-pix_fmt', 'yuv420p', '-r', n3(P.fps));
+        } else {
+          args.push('-c:v', 'libx264', '-preset', matchSource ? 'medium' : q.preset,
+            '-crf', String(matchSource ? 18 : q.crf), '-pix_fmt', 'yuv420p', '-r', n3(P.fps));
+        }
       }
       if (!dropAudio) args.push('-c:a', 'aac', '-b:a', abFor('192k', 320));
       if (FASTSTART_FORMATS.has(plan.format) || !plan.format) args.push('-movflags', '+faststart');

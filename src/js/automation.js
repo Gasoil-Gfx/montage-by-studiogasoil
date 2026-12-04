@@ -406,6 +406,8 @@ function planExport(params) {
   if (mode === 'custom') {
     const f = FORMATS.find(x => x.id === String(params.format || '').toLowerCase());
     if (!f) fail(`format is required for custom mode: one of ${FORMATS.map(x => x.id).join(', ')}`);
+    if (!info.hasVideo && !f.audio) fail('All video tracks are hidden — use an audio format (mp3, wav) or mode "auto".');
+    if (!info.hasAudio && f.audio) fail('All audio tracks are muted — use a video format (mp4, mov, mkv, webm) or mode "auto".');
     const quality = oneOf(params.quality || 'standard', 'quality', ['high', 'standard', 'small']);
     ext = f.ext;
     method = `Re-encode (${f.label}, ${quality})`;
@@ -428,11 +430,12 @@ async function startExport(params) {
   if (params.close_gaps !== undefined && bool(params.close_gaps, 'close_gaps')) { if (mutate(() => closeGaps())) emit('clips'); }
   const { plan, ext, method, info } = planExport(params);
   const dryRun = params.dry_run !== undefined && bool(params.dry_run, 'dry_run');
+  const isAudioOut = !info.hasVideo || !!FORMATS.find(x => x.id === ext && x.audio);
   const result = {
     method, format: ext, duration: r3(plan.duration),
-    resolution: info.hasVideo ? `${state.project.width}x${state.project.height}` : null,
-    fps: info.hasVideo ? state.project.fps : null,
-    has_video: info.hasVideo, has_audio: info.hasAudio,
+    resolution: !isAudioOut ? `${state.project.width}x${state.project.height}` : null,
+    fps: !isAudioOut ? state.project.fps : null,
+    has_video: !isAudioOut, has_audio: info.hasAudio,
     lossless_possible: info.canCopy, ...(info.canCopy ? {} : { reencode_reason: info.reason }),
   };
   if (dryRun) return { dry_run: true, ...result };
