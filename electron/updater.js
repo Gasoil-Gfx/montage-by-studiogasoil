@@ -204,15 +204,27 @@ function execFileAsync(bin, args) {
   });
 }
 
+function buildNsisArgs(execPath = process.execPath, env = process.env) {
+  const args = ['/S', '--updated', '--force-run'];
+  const dir = path.dirname(String(execPath || '')).toLowerCase();
+  const pf = String(env.ProgramFiles || '').toLowerCase();
+  const pfx86 = String(env['ProgramFiles(x86)'] || '').toLowerCase();
+  const localApp = String(env.LOCALAPPDATA || '').toLowerCase();
+  const inDir = base => !!base && (dir === base || dir.startsWith(base + '\\') || dir.startsWith(base + '/'));
+  if (inDir(pf) || inDir(pfx86)) args.push('/allusers');
+  else if (inDir(localApp)) args.push('/currentuser');
+  return args;
+}
+
 async function applyDirectUpdate(update, filePath, { app, shell, beforeQuit }) {
   if (update.kind === 'win-nsis') {
     if (beforeQuit) beforeQuit();
     // NSIS built-in flags: /S = silent, --updated = preserve folder/shortcuts, --force-run = relaunch app automatically.
-    const child = spawn(filePath, ['/S', '--updated', '--force-run'], {
+    const child = spawn(filePath, buildNsisArgs(), {
       detached: true, stdio: 'ignore', windowsHide: true,
     });
     child.unref();
-    setTimeout(() => app.exit(0), 250);
+    setTimeout(() => app.exit(0), 150);
     return { ok: true, relaunching: true };
   }
 
@@ -321,6 +333,7 @@ module.exports = {
   isNewerVersion,
   detectInstallTarget,
   pickAsset,
+  buildNsisArgs,
   checkForUpdates,
   downloadFile,
   cancelDownload,

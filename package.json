@@ -2,6 +2,7 @@
   "name": "montage",
   "version": "1.2.0",
   "description": "Fast, lightweight desktop app to quickly edit, crop, cut, and trim videos and audio",
+  "homepage": "https://github.com/Gasoil-Gfx/montage-by-studiogasoil",
   "author": "Montage",
   "main": "main.js",
   "license": "MIT",
@@ -59,6 +60,7 @@
       ]
     },
     "nsis": {
+      "guid": "b206f35c-5d4b-5877-9a0b-5b877b885a80",
       "artifactName": "Montage-Windows-Setup.${ext}",
       "oneClick": false,
       "perMachine": false,
@@ -66,7 +68,11 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Montage"
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "uninstallDisplayName": "${productName}",
+      "shortcutName": "Montage",
+      "include": "build/installer.nsh"
     },
     "portable": {
       "artifactName": "Montage-Windows-Portable.${ext}"

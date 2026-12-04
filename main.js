@@ -7,6 +7,8 @@ const { createAutomation, wantsAutomation } = require('./electron/automation');
 
 const REPO_SLUG = updater.REPO_SLUG;
 
+if (process.platform === 'win32') app.setAppUserModelId('com.montage.app');
+
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 app.commandLine.appendSwitch('disable-http-cache');
 
