@@ -96,16 +96,34 @@ button.link-btn {
 }
 button.link-btn:hover:not(:disabled) { background: transparent; color: var(--accent-2); text-decoration: underline; }
 
-.update-pill {
-  background: rgba(92, 255, 234, 0.12);
-  border-color: rgba(92, 255, 234, 0.4);
-  color: var(--mint);
-  font-weight: 600;
+.update-btn {
+  position: relative;
+  background: transparent;
+  border-color: var(--line);
+  color: var(--muted);
 }
-.update-pill svg { width: 14px; height: 14px; stroke-width: 2.2; }
-.update-pill:hover:not(:disabled) {
-  background: rgba(92, 255, 234, 0.22);
-  border-color: rgba(92, 255, 234, 0.7);
+.update-btn:disabled {
+  opacity: 0.34;
+  background: transparent;
+  border-color: transparent;
+}
+.update-btn.has-update {
+  background: rgba(182, 245, 60, 0.12);
+  border-color: rgba(182, 245, 60, 0.5);
+  color: var(--accent);
+}
+.update-btn.has-update:hover:not(:disabled) {
+  background: rgba(182, 245, 60, 0.22);
+  border-color: rgba(182, 245, 60, 0.78);
+}
+.update-btn.has-update::after {
+  content: '';
+  position: absolute;
+  top: 3px; right: 3px;
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--panel);
 }
 .update-banner {
   flex: none;

@@ -23,6 +23,7 @@ jobs:
           node --check main.js
           node --check preload.js
           node --check electron/ffmpeg.js
+          node --check electron/updater.js
           node --check electron/automation.js
           for f in src/js/*.js; do node --check "$f"; done
           for f in mcp/*.js mcp/lib/*.js mcp/test/*.js; do node --check "$f"; done

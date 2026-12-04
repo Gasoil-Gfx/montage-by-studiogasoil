@@ -336,13 +336,17 @@ const ICON_PAUSE = '<svg viewBox="0 0 24 24" class="fill"><rect x="6" y="4.5" wi
 // Handy for debugging from DevTools (F12).
 window.montage = { state, emit, commit, importPaths, player, timeline, seek };
 
-// ---------- automatic update notification ----------
+// ---------- automatic update notification & direct in-app updater ----------
 let availableUpdate = null;
+const fmtMB = b => (b / (1024 * 1024)).toFixed(1) + ' MB';
+
 function showUpdateBadge(info) {
   if (!info || !info.latest) return;
   availableUpdate = info;
-  $('btn-update-label').textContent = `Update v${info.latest}`;
-  $('btn-update').hidden = false;
+  const btn = $('btn-update');
+  btn.disabled = false;
+  btn.classList.add('has-update');
+  btn.title = `Update available: v${info.latest} — Click to update directly`;
 
   try {
     if (localStorage.getItem('montage.dismissedBanner') !== info.latest) {
@@ -357,47 +361,146 @@ function showUpdateBadge(info) {
       if (!document.querySelector('.modal-backdrop') && !player.playing) {
         openUpdateModal();
       } else {
-        toast(`Montage v${info.latest} is available to download.`, 'info', 6000);
+        toast(`Montage v${info.latest} is available — click the update icon in the top bar.`, 'info', 6000);
       }
     }
   } catch { /* ignore storage restrictions */ }
 }
-function openUpdateModal() {
+
+function openUpdateModal(startImmediately = false) {
   if (!availableUpdate) return;
+  const info = availableUpdate;
   const root = $('modal-root');
-  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey, true); };
-  const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  let busy = false;
+  let offProgress = null;
+  const close = () => {
+    if (offProgress) { offProgress(); offProgress = null; }
+    root.innerHTML = '';
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = e => { if (e.key === 'Escape' && !busy) { e.stopPropagation(); close(); } };
   document.addEventListener('keydown', onKey, true);
 
   const closeIcon = el('button', {
     class: 'icon ghost modal-close', title: 'Close (Esc)',
-    html: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>', onclick: close,
+    html: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    onclick: () => { if (!busy) close(); },
   });
-  const specs = el('div', { class: 'export-specs' },
-    el('div', { class: 'export-row' }, el('span', { class: 'k' }, 'Installed'), el('span', { class: 'v mono' }, `v${availableUpdate.current}`)),
-    el('div', { class: 'export-row' }, el('span', { class: 'k' }, 'Latest'), el('span', { class: 'v mono' }, el('span', { class: 'export-dot copy' }), `v${availableUpdate.latest}`)));
-  const body = el('div', { class: 'modal-body' },
-    specs,
-    el('p', { class: 'muted small', style: 'margin:10px 0 0' }, 'Download and run the latest installer to update Montage in place without losing your projects.'));
-  if (availableUpdate.notes) {
-    body.append(el('pre', { class: 'release-notes' }, availableUpdate.notes.slice(0, 800)));
-  }
-  const dlBtn = el('button', {
-    class: 'primary',
-    html: `<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg>Download v${availableUpdate.latest}`,
-    onclick: () => { window.api.openExternal(availableUpdate.url); close(); },
-  });
-  const relBtn = el('button', {
-    class: 'ghost',
-    onclick: () => { window.api.openExternal(availableUpdate.releaseUrl); },
-  }, 'Release notes');
-  const laterBtn = el('button', { class: 'ghost', onclick: close }, 'Later');
+  const body = el('div', { class: 'modal-body' });
+  const footer = el('div', { class: 'modal-foot' });
   const modal = el('div', { class: 'modal' },
-    el('div', { class: 'modal-head' }, el('span', {}, `Montage v${availableUpdate.latest} available`), closeIcon),
+    el('div', { class: 'modal-head' }, el('span', {}, `Montage v${info.latest} available`), closeIcon),
     body,
-    el('div', { class: 'modal-foot' }, relBtn, el('span', { class: 'spacer' }), laterBtn, dlBtn));
-  root.append(el('div', { class: 'modal-backdrop', onclick: e => { if (e.target === e.currentTarget) close(); } }, modal));
+    footer);
+  root.append(el('div', { class: 'modal-backdrop', onclick: e => { if (e.target === e.currentTarget && !busy) close(); } }, modal));
+
+  function renderPrompt() {
+    body.innerHTML = '';
+    footer.innerHTML = '';
+    const rows = [
+      el('div', { class: 'export-row' }, el('span', { class: 'k' }, 'Installed'), el('span', { class: 'v mono' }, `v${info.current}`)),
+      el('div', { class: 'export-row' }, el('span', { class: 'k' }, 'Latest'), el('span', { class: 'v mono' }, el('span', { class: 'export-dot copy' }), `v${info.latest}`)),
+    ];
+    if (info.size > 0) {
+      rows.push(el('div', { class: 'export-row' }, el('span', { class: 'k' }, 'Download size'), el('span', { class: 'v mono' }, fmtMB(info.size))));
+    }
+    body.append(
+      el('div', { class: 'export-specs' }, ...rows),
+      el('p', { class: 'muted small', style: 'margin:10px 0 0' },
+        info.canDirectInstall
+          ? 'Updates directly in place and restarts Montage automatically — no manual reinstall needed.'
+          : 'Downloads the latest package directly from GitHub Releases.'));
+    if (info.notes) body.append(el('pre', { class: 'release-notes' }, info.notes.slice(0, 800)));
+
+    const actionBtn = el('button', {
+      class: 'primary',
+      html: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16V8M8.5 11.5L12 8l3.5 3.5"/></svg>${info.canDirectInstall ? 'Update & restart' : `Download v${info.latest}`}`,
+      onclick: startDirectUpdate,
+    });
+    const relBtn = el('button', {
+      class: 'ghost',
+      onclick: () => { window.api.openExternal(info.releaseUrl); },
+    }, 'Release notes');
+    const laterBtn = el('button', { class: 'ghost', onclick: close }, 'Later');
+    footer.append(relBtn, el('span', { class: 'spacer' }), laterBtn, actionBtn);
+  }
+
+  async function startDirectUpdate() {
+    if (info.canDirectInstall && state.dirty && !confirm('You have unsaved changes. Update and restart Montage anyway?')) {
+      return;
+    }
+    busy = true;
+    closeIcon.disabled = true;
+    const statusLine = el('div', {}, `Downloading Montage v${info.latest}…`);
+    const bar = el('div', { class: 'progress-fill' });
+    const leftLbl = el('span', {}, info.size ? `0.0 / ${fmtMB(info.size)}` : 'Connecting…');
+    const pctLbl = el('span', { class: 'mono' }, '0%');
+    body.innerHTML = '';
+    body.append(
+      statusLine,
+      el('div', { class: 'progress' }, bar),
+      el('div', { class: 'progress-label' }, leftLbl, pctLbl));
+    footer.innerHTML = '';
+    const cancelBtn = el('button', { onclick: () => window.api.cancelUpdate() }, 'Cancel');
+    footer.append(cancelBtn);
+
+    offProgress = window.api.onUpdateProgress(p => {
+      if (p.stage === 'installing') {
+        statusLine.textContent = info.canDirectInstall ? 'Installing update & restarting…' : 'Finishing download…';
+        bar.style.width = '100%';
+        leftLbl.textContent = info.canDirectInstall ? 'Montage will reopen automatically' : 'Ready';
+        pctLbl.textContent = '100%';
+        cancelBtn.disabled = true;
+      } else {
+        const pct = Math.floor((p.progress || 0) * 100);
+        bar.style.width = ((p.progress || 0) * 100).toFixed(1) + '%';
+        pctLbl.textContent = pct + '%';
+        if (p.total > 0) leftLbl.textContent = `${fmtMB(p.received || 0)} / ${fmtMB(p.total)}`;
+        else if (p.received > 0) leftLbl.textContent = fmtMB(p.received);
+      }
+    });
+
+    let res;
+    try { res = await window.api.installUpdate(); }
+    catch (err) { res = { ok: false, error: cleanErr(err) }; }
+
+    if (offProgress) { offProgress(); offProgress = null; }
+    busy = false;
+    closeIcon.disabled = false;
+
+    if (res && res.ok && res.relaunching) {
+      statusLine.textContent = 'Restarting into Montage v' + info.latest + '…';
+      return;
+    }
+    if (res && res.canceled) {
+      renderPrompt();
+      toast('Update canceled.', 'info', 2000);
+      return;
+    }
+    body.innerHTML = '';
+    footer.innerHTML = '';
+    if (res && res.ok && res.manual) {
+      body.append(
+        el('div', {}, `Montage v${info.latest} downloaded.`),
+        el('p', { class: 'muted small', style: 'margin:8px 0 0' }, 'Your system package was revealed in your file manager. Open it to finish updating.'),
+        el('div', { class: 'muted small path', style: 'margin-top:6px' }, res.filePath || ''));
+      footer.append(
+        el('button', { onclick: () => { if (res.filePath) window.api.showItem(res.filePath); } }, 'Show in folder'),
+        el('button', { class: 'primary', onclick: close }, 'Done'));
+    } else {
+      body.append(
+        el('div', {}, 'Update failed'),
+        el('pre', { class: 'err' }, (res && res.error) || 'Could not download update.'));
+      footer.append(
+        el('button', { class: 'ghost', onclick: () => window.api.openExternal(info.releaseUrl) }, 'Open on GitHub'),
+        el('button', { class: 'primary', onclick: renderPrompt }, 'Try again'));
+    }
+  }
+
+  renderPrompt();
+  if (startImmediately) startDirectUpdate();
 }
+
 async function manualCheckUpdate() {
   if (availableUpdate) { openUpdateModal(); return; }
   const btn = $('btn-check-update');
@@ -421,11 +524,14 @@ async function manualCheckUpdate() {
     btn.textContent = prev;
   }
 }
-$('btn-update').onclick = manualCheckUpdate;
+$('btn-update').onclick = () => { if (availableUpdate) openUpdateModal(); };
 $('btn-check-update').onclick = manualCheckUpdate;
-window.api.getVersion().then(v => { $('btn-check-update').textContent = `v${v} · Check updates`; }).catch(() => {});
-$('update-banner-notes').onclick = openUpdateModal;
-$('update-banner-dl').onclick = () => { if (availableUpdate) window.api.openExternal(availableUpdate.url); };
+window.api.getVersion().then(v => {
+  $('btn-check-update').textContent = `v${v} · Check updates`;
+  if (!availableUpdate) $('btn-update').title = `Montage v${v} — Up to date`;
+}).catch(() => {});
+$('update-banner-notes').onclick = () => openUpdateModal(false);
+$('update-banner-dl').onclick = () => openUpdateModal(true);
 $('update-banner-close').onclick = () => {
   $('update-banner').hidden = true;
   if (availableUpdate) { try { localStorage.setItem('montage.dismissedBanner', availableUpdate.latest); } catch {} }

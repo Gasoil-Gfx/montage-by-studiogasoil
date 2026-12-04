@@ -1,11 +1,11 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
 const fs = require('fs');
-const https = require('https');
 const path = require('path');
 const ff = require('./electron/ffmpeg');
+const updater = require('./electron/updater');
 const { createAutomation, wantsAutomation } = require('./electron/automation');
 
-const REPO_SLUG = 'Gasoil-Gfx/montage-by-studiogasoil';
+const REPO_SLUG = updater.REPO_SLUG;
 
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 app.commandLine.appendSwitch('disable-http-cache');
@@ -45,60 +45,16 @@ let win;
 let dirty = false;
 let pendingUpdate = null;
 
-function isNewerVersion(latest, current) {
-  const a = String(latest || '').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
-  const b = String(current || '').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const x = a[i] || 0, y = b[i] || 0;
-    if (x !== y) return x > y;
-  }
-  return false;
-}
-
-function assetForPlatform(assets = []) {
-  let name = '';
-  if (process.platform === 'win32') name = 'Montage-Windows-Setup.exe';
-  else if (process.platform === 'darwin') name = process.arch === 'arm64' ? 'Montage-macOS-arm64.dmg' : 'Montage-macOS-x64.dmg';
-  else if (process.platform === 'linux') name = 'Montage-Linux-x64.AppImage';
-  const hit = assets.find(a => a && a.name === name);
-  return hit ? hit.browser_download_url : null;
-}
-
-function checkForUpdates() {
-  return new Promise(resolve => {
-    const current = app.getVersion();
-    const req = https.get(`https://api.github.com/repos/${REPO_SLUG}/releases/latest`, {
-      headers: { 'User-Agent': `Montage/${current}`, Accept: 'application/vnd.github+json' },
-      timeout: 8000,
-    }, res => {
-      if (res.statusCode !== 200) { res.resume(); return resolve({ status: 'error', current }); }
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', chunk => { body += chunk; if (body.length > 262144) res.destroy(); });
-      res.on('end', () => {
-        try {
-          const rel = JSON.parse(body);
-          const latest = String(rel.tag_name || '').replace(/^v/i, '');
-          if (!latest || !isNewerVersion(latest, current)) {
-            return resolve({ status: 'up-to-date', current, latest: latest || current });
-          }
-          pendingUpdate = {
-            current,
-            latest,
-            url: assetForPlatform(rel.assets) || rel.html_url || `https://github.com/${REPO_SLUG}/releases/latest`,
-            releaseUrl: rel.html_url || `https://github.com/${REPO_SLUG}/releases/latest`,
-            notes: String(rel.body || '').trim(),
-          };
-          if (win && !win.isDestroyed()) win.webContents.send('app:update', pendingUpdate);
-          resolve({ status: 'available', current, update: pendingUpdate });
-        } catch {
-          resolve({ status: 'error', current });
-        }
-      });
-    });
-    req.on('error', () => resolve({ status: 'error', current }));
-    req.on('timeout', () => { req.destroy(); resolve({ status: 'error', current }); });
+async function checkForUpdates() {
+  const res = await updater.checkForUpdates({
+    currentVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
   });
+  if (res.status === 'available' && res.update) {
+    pendingUpdate = res.update;
+    if (win && !win.isDestroyed()) win.webContents.send('app:update', pendingUpdate);
+  }
+  return res;
 }
 
 function createWindow() {
@@ -221,6 +177,13 @@ ipcMain.handle('export:cancel', () => ff.cancelExport());
 ipcMain.handle('shell:showItem', (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle('app:getUpdate', () => pendingUpdate);
 ipcMain.handle('app:checkUpdate', () => checkForUpdates());
+ipcMain.handle('app:installUpdate', e => updater.downloadAndInstall(pendingUpdate, {
+  app,
+  shell,
+  onProgress: p => { if (!e.sender.isDestroyed()) e.sender.send('app:updateProgress', p); },
+  beforeQuit: () => { dirty = false; automation.disable(); },
+}));
+ipcMain.handle('app:cancelUpdate', () => updater.cancelDownload());
 ipcMain.handle('app:version', () => app.getVersion());
 ipcMain.handle('shell:openExternal', (_e, url) => {
   if (typeof url === 'string' && url.startsWith(`https://github.com/${REPO_SLUG}`)) {

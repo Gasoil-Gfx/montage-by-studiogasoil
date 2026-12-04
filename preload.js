@@ -21,11 +21,18 @@ contextBridge.exposeInMainWorld('api', {
   openExternal: url => ipcRenderer.invoke('shell:openExternal', url),
   getUpdate: () => ipcRenderer.invoke('app:getUpdate'),
   checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
+  installUpdate: () => ipcRenderer.invoke('app:installUpdate'),
+  cancelUpdate: () => ipcRenderer.invoke('app:cancelUpdate'),
   getVersion: () => ipcRenderer.invoke('app:version'),
   onUpdate: cb => {
     const h = (_e, v) => cb(v);
     ipcRenderer.on('app:update', h);
     return () => ipcRenderer.removeListener('app:update', h);
+  },
+  onUpdateProgress: cb => {
+    const h = (_e, v) => cb(v);
+    ipcRenderer.on('app:updateProgress', h);
+    return () => ipcRenderer.removeListener('app:updateProgress', h);
   },
   setDirty: v => ipcRenderer.send('app:dirty', v),
   setTitle: t => ipcRenderer.send('app:title', t),
